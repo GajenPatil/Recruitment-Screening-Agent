@@ -4,7 +4,11 @@ from typing import Any
 
 from fastapi import FastAPI
 from httpx import AsyncClient
-from recruitment_agent.api.screening import _local_interview_questions, _local_screening_outcome
+from recruitment_agent.api.screening import (
+    _lexical_evidence,
+    _local_interview_questions,
+    _local_screening_outcome,
+)
 from recruitment_agent.models import (
     Candidate,
     Job,
@@ -12,6 +16,7 @@ from recruitment_agent.models import (
     ResumeDocumentStatus,
     RubricVersion,
     UploadBatch,
+    UploadBatchStatus,
     User,
     UserRole,
 )
@@ -21,6 +26,7 @@ from recruitment_agent.scoring.schemas import (
     EvidenceCitation,
     InterviewQuestion,
     InterviewQuestionSet,
+    RecruitmentEmailDraft,
     RubricCriterion,
     RubricDefinition,
     RubricStatus,
@@ -68,6 +74,12 @@ class FakeScreeningCrew:
             ]
         )
 
+    async def draft_email(self, **_: Any) -> RecruitmentEmailDraft:
+        return RecruitmentEmailDraft(
+            subject="Interview invitation",
+            body="Hello Alex,\n\nWe would like to invite you to interview.",
+        )
+
 
 class FakeRetrievalService:
     def __init__(self) -> None:
@@ -100,18 +112,42 @@ def test_local_screening_fallback_is_cited_and_reviewable() -> None:
         rubric, {criterion.id: [RetrievalHit(chunk=chunk, retrieval_score=0.75)]}
     )
 
-    assert outcome.status == "needs_human_review"
-    assert outcome.total_score == Decimal("75.00")
+    assert outcome.status == "incomplete"
+    assert outcome.scores[0].evidence_status == "processing_failure"
+    assert outcome.total_score == Decimal("84.28")
     assert outcome.scores[0].evidence[0].quote == chunk.text
-    assert outcome.reviewer_findings[0].code == "local_scoring_fallback"
+    assert outcome.reviewer_findings[0].code == "deterministic_scoring"
 
     questions = _local_interview_questions(
         rubric, outcome, [RetrievalHit(chunk=chunk, retrieval_score=0.75)]
     )
-    assert len([item for item in questions if item.category == "behavioral"]) == 2
-    assert len([item for item in questions if item.category == "technical"]) == 1
-    assert questions[-1].evidence_chunk_ids == [chunk.id]
+    assert len([item for item in questions if item.category == "behavioral"]) == 5
+    assert len([item for item in questions if item.category == "technical"]) == 5
+    assert questions[5].evidence_chunk_ids == [chunk.id]
 
+
+def test_local_scoring_combines_matches_across_resume_sections() -> None:
+    candidate = Candidate(id=uuid.uuid4(), profile_json={"name": "Test Candidate"})
+    document = ResumeDocument(
+        id=uuid.uuid4(),
+        extraction_json={
+            "blocks": [
+                {"text": "Built Python services", "block_index": 0},
+                {"text": "Wrote SQL queries", "block_index": 1},
+            ]
+        },
+    )
+    criterion = RubricCriterion(name="Job requirements", description="Short draft", weight=100)
+    result = _lexical_evidence(
+        candidate,
+        document,
+        [criterion],
+        job_description=(
+            "About the role\nRequired technical skills\nPython, SQL\nPreferred skills\nJava"
+        ),
+    )[criterion.id]
+    assert len(result) == 2
+    assert result[0].retrieval_score == 1.0
 
 
 async def test_screening_run_executes_and_persists_results(
@@ -128,7 +164,15 @@ async def test_screening_run_executes_and_persists_results(
             )
         )
         session.add(Job(id=job_id, title="Engineer", description="Python", created_by=user_id))
-        session.add(UploadBatch(id=batch_id, job_id=job_id, created_by=user_id, name="Candidates"))
+        session.add(
+            UploadBatch(
+                id=batch_id,
+                job_id=job_id,
+                created_by=user_id,
+                name="Candidates",
+                status=UploadBatchStatus.COMPLETED,
+            )
+        )
         session.add(
             ResumeDocument(
                 id=document_id,
@@ -177,6 +221,12 @@ async def test_screening_run_executes_and_persists_results(
         settings=app.state.settings,
     )
     headers = {"Authorization": f"Bearer {token}"}
+    automatic_run = await client.post(f"/api/v1/jobs/{job_id}/screen-unscored", headers=headers)
+    assert automatic_run.status_code == 202
+    assert automatic_run.json()["candidate_count"] == 1
+    repeated = await client.post(f"/api/v1/jobs/{job_id}/screen-unscored", headers=headers)
+    assert repeated.status_code == 202
+    assert repeated.json() is None
     response = await client.post(
         "/api/v1/screening-runs",
         headers=headers,
@@ -189,8 +239,9 @@ async def test_screening_run_executes_and_persists_results(
     assert response.status_code == 202
     run_id = response.json()["id"]
     runs = await client.get(f"/api/v1/screening-runs?job_id={job_id}", headers=headers)
-    assert runs.json()[0]["status"] == "completed"
-    assert runs.json()[0]["retrieval_mode"] == "vector_reranked"
+    manual_run = next(run for run in runs.json() if run["id"] == run_id)
+    assert manual_run["status"] == "completed"
+    assert manual_run["retrieval_mode"] == "vector_reranked"
     results = await client.get(f"/api/v1/screening-runs/{run_id}/results", headers=headers)
     assert results.json()[0]["total_score"] == "88.00"
     assert results.json()[0]["criterion_scores"][0]["evidence"][0]["quote"] == "Python services"
@@ -199,6 +250,14 @@ async def test_screening_run_executes_and_persists_results(
         headers=headers,
     )
     assert blocked_questions.status_code == 409
+    draft = await client.post(
+        f"/api/v1/candidates/{candidate_id}/email-draft",
+        headers=headers,
+        json={"draft_type": "interview_invite"},
+    )
+    assert draft.status_code == 200
+    assert draft.json()["subject"] == "Interview invitation"
+    assert draft.json()["requires_approval"] is True
     automatic = await client.post(
         f"/api/v1/jobs/{job_id}/auto-shortlist",
         headers=headers,
@@ -233,6 +292,12 @@ async def test_screening_run_executes_and_persists_results(
     )
     assert generated.status_code == 201
     assert generated.json()["questions"][0]["category"] == "technical"
+    assert len(
+        [item for item in generated.json()["questions"] if item["category"] == "technical"]
+    ) == 5
+    assert len(
+        [item for item in generated.json()["questions"] if item["category"] == "behavioral"]
+    ) == 5
     history = await client.get(
         f"/api/v1/jobs/{job_id}/candidates/{candidate_id}/interview-questions",
         headers=headers,

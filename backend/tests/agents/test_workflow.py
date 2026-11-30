@@ -10,9 +10,11 @@ from recruitment_agent.rag.types import EvidenceChunk, RetrievalHit
 from recruitment_agent.scoring.schemas import (
     CriterionScore,
     EvidenceCitation,
+    GeneratedRubric,
     InterviewQuestion,
     InterviewQuestionSet,
     MatcherOutput,
+    RecruitmentEmailDraft,
     ReviewerOutput,
     RubricCriterion,
     RubricDefinition,
@@ -82,6 +84,29 @@ async def test_unsupported_citation_is_retried_then_approved() -> None:
     assert outcome.attempts == 2
 
 
+async def test_wrong_page_citation_is_rejected() -> None:
+    rubric, chunk, hits = evidence()
+    invalid = MatcherOutput(
+        scores=[
+            CriterionScore(
+                criterion_id=rubric.criteria[0].id,
+                score=Decimal(85),
+                rationale="Direct production experience",
+                evidence=[
+                    EvidenceCitation(
+                        chunk_id=chunk.id, page_number=1, quote="Python FastAPI services"
+                    )
+                ],
+            )
+        ]
+    )
+    fake = FakeLLM([invalid, invalid])
+    outcome = await ScreeningCrew(fake, max_retries=10).score(rubric, hits)
+    assert outcome.status == "incomplete"
+    assert outcome.attempts == 2
+    assert outcome.scores[0].evidence_status == "unsupported_claim"
+
+
 async def test_draft_rubric_cannot_screen() -> None:
     rubric, _, hits = evidence()
     rubric.status = RubricStatus.DRAFT
@@ -113,6 +138,26 @@ async def test_interview_questions_are_typed() -> None:
     outcome = await crew.score(rubric, hits)
     questions = await crew.interview_questions(rubric, outcome, hits[rubric.criteria[0].id])
     assert questions.questions[0].evidence_chunk_ids == [chunk.id]
+
+
+async def test_rubric_and_email_generation_are_structured() -> None:
+    generated = GeneratedRubric(
+        criteria=[
+            RubricCriterion(name="Skills", description="Required skills", weight=Decimal(50)),
+            RubricCriterion(name="Experience", description="Relevant work", weight=Decimal(30)),
+            RubricCriterion(name="Impact", description="Delivered outcomes", weight=Decimal(20)),
+        ]
+    )
+    email = RecruitmentEmailDraft(subject="Application update", body="Hello, thank you.")
+    crew = ScreeningCrew(FakeLLM([generated, email]))
+
+    rubric = await crew.generate_rubric(job_title="Engineer", job_description="Build APIs")
+    draft = await crew.draft_email(
+        candidate_name="Alex", job_title="Engineer", draft_type="acknowledgment"
+    )
+
+    assert len(rubric.criteria) == 3
+    assert draft.subject == "Application update"
 
 
 def test_crewai_dependency_has_explicit_install_error(monkeypatch: pytest.MonkeyPatch) -> None:

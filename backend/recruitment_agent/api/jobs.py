@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, func, or_, select
 
+from recruitment_agent.api.screening import _screening_crew
 from recruitment_agent.auth import CurrentUser, require_roles
 from recruitment_agent.ingestion.extractor import DoclingExtractor
 from recruitment_agent.ingestion.validation import UploadValidationError, validate_resume_upload
@@ -53,6 +54,10 @@ class JobDescriptionExtractionResponse(BaseModel):
     filename: str
     description: str
     warnings: list[str]
+
+
+class RubricSuggestionResponse(BaseModel):
+    criteria: list[RubricCriterion]
 
 
 @router.get("", response_model=list[JobResponse])
@@ -266,6 +271,29 @@ async def list_rubrics(
             )
         ).all()
         return [rubric_response(record) for record in records]
+
+
+@router.post("/{job_id}/rubric-suggestion", response_model=RubricSuggestionResponse)
+async def suggest_rubric(
+    job_id: uuid.UUID,
+    request: Request,
+    _: CurrentUser = Depends(recruiter),
+) -> RubricSuggestionResponse:
+    async with request.app.state.session_factory() as session:
+        job = await session.get(Job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+    try:
+        generated = await _screening_crew(request.app).generate_rubric(
+            job_title=job.title,
+            job_description=job.description,
+        )
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail="AI rubric generation is unavailable. Check the configured LLM provider.",
+        ) from error
+    return RubricSuggestionResponse(criteria=generated.criteria)
 
 
 @router.post("/{job_id}/rubrics", response_model=RubricDefinition, status_code=201)

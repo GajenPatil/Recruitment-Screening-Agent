@@ -22,8 +22,8 @@ async def test_run_contract(client: AsyncClient) -> None:
         "/api/v1/run",
         json={"operation": "parse_resume", "payload": {"document_id": "example"}},
     )
-    assert response.status_code == 202
-    assert response.json()["status"] == "accepted"
+    assert response.status_code == 501
+    assert "not enabled" in response.json()["detail"]
 
 
 async def test_run_rejects_unknown_operation(client: AsyncClient) -> None:

@@ -1,13 +1,23 @@
 import re
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from recruitment_agent.api.screening import _screening_crew
 from recruitment_agent.auth import CurrentUser, require_roles
-from recruitment_agent.models import Candidate, ResumeDocument, UploadBatch, UserRole
+from recruitment_agent.models import (
+    Candidate,
+    CandidateScreening,
+    Job,
+    ResumeDocument,
+    RubricVersion,
+    ScreeningRun,
+    UploadBatch,
+    UserRole,
+)
 
 router = APIRouter(prefix="/candidates", tags=["candidates"])
 recruiter = require_roles(UserRole.RECRUITER, UserRole.ADMIN)
@@ -22,10 +32,42 @@ class CandidateResponse(BaseModel):
     document_status: str
 
 
+class SimilarRole(BaseModel):
+    id: uuid.UUID
+    title: str
+    matched_skills: list[str]
+
+
+class ScreeningSummary(BaseModel):
+    total_score: float
+    status: str
+    rubric_id: uuid.UUID
+    rubric_version: int
+    screening_mode: str = "blind"
+    retrieval_mode: str
+    evidence_coverage: float
+    required_gaps: list[str] = Field(default_factory=list)
+    criteria: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class CandidateDetail(CandidateResponse):
     resume_summary: str | None = None
     resume_skills: str | None = None
-    resume_experience: list[str] = []
+    resume_experience: list[str] = Field(default_factory=list)
+    skill_gaps: list[str] = Field(default_factory=list)
+    has_screening: bool = False
+    similar_roles: list[SimilarRole] = Field(default_factory=list)
+    latest_screening: ScreeningSummary | None = None
+
+
+class EmailDraftRequest(BaseModel):
+    draft_type: Literal["interview_invite", "rejection", "shortlist", "acknowledgment"]
+
+
+class EmailDraftResponse(BaseModel):
+    subject: str
+    body: str
+    requires_approval: bool = True
 
 
 _SECTION_BOUNDARY = (
@@ -114,9 +156,123 @@ async def get_candidate(
                 experience.append(lead)
         elif match := re.search(r"\b\d+(?:\.\d+)?\+?\s+years? of experience\b", resume, re.I):
             experience.append(match.group())
+        skills = _resume_section(resume, r"technical skills|core skills|skills", 400)
+        listed = [item.strip() for item in re.split(r"[,;|•]", skills or "") if item.strip()]
+        roles = []
+        if listed:
+            jobs = (await session.scalars(select(Job).where(Job.id != batch.job_id))).all()
+            for job in jobs:
+                text = f"{job.title} {job.description}"
+                matched = [
+                    skill
+                    for skill in listed
+                    if re.search(rf"(?<!\w){re.escape(skill)}(?!\w)", text, re.I)
+                ]
+                if matched:
+                    roles.append(SimilarRole(id=job.id, title=job.title, matched_skills=matched))
+            roles.sort(key=lambda role: (-len(role.matched_skills), role.title.casefold(), role.id))
+        latest = (
+            await session.execute(
+                select(CandidateScreening, RubricVersion, ScreeningRun)
+                .join(ScreeningRun, ScreeningRun.id == CandidateScreening.run_id)
+                .join(RubricVersion, RubricVersion.id == ScreeningRun.rubric_id)
+                .where(
+                    CandidateScreening.candidate_id == candidate.id,
+                    ScreeningRun.job_id == batch.job_id,
+                    CandidateScreening.total_score.is_not(None),
+                )
+                .order_by(ScreeningRun.created_at.desc(), ScreeningRun.id.desc())
+                .limit(1)
+            )
+        ).first()
+        gaps = []
+        screening_summary = None
+        if latest:
+            screening, rubric, run = latest
+            criterion_by_id = {str(item.get("id")): item for item in rubric.criteria_json}
+            missing = {
+                str(score["criterion_id"])
+                for score in screening.criterion_scores_json
+                if score.get("missing_evidence")
+            }
+            gaps = [
+                str(criterion["name"])
+                for criterion in rubric.criteria_json
+                if str(criterion.get("id")) in missing
+            ]
+            criteria = []
+            verified_weight = 0.0
+            required_gaps = []
+            for score in screening.criterion_scores_json:
+                definition = criterion_by_id.get(str(score.get("criterion_id")), {})
+                status = score.get("evidence_status", "unverified")
+                weight = float(definition.get("weight", 0))
+                if status == "verified":
+                    verified_weight += weight
+                if definition.get("required") and score.get("missing_evidence"):
+                    required_gaps.append(str(definition.get("name", "Required criterion")))
+                criteria.append(
+                    {
+                        **score,
+                        "name": definition.get("name", "Criterion"),
+                        "description": definition.get("description", ""),
+                        "weight": weight,
+                        "required": bool(definition.get("required", False)),
+                        "anchors": definition.get("anchors", []),
+                    }
+                )
+            screening_summary = ScreeningSummary(
+                total_score=float(screening.total_score),
+                status=screening.status.value,
+                rubric_id=rubric.id,
+                rubric_version=rubric.version,
+                retrieval_mode=run.retrieval_mode,
+                evidence_coverage=round(verified_weight, 2),
+                required_gaps=required_gaps,
+                criteria=criteria,
+            )
         return CandidateDetail(
             **candidate_response(candidate, document, batch).model_dump(),
             resume_summary=summary,
-            resume_skills=_resume_section(resume, r"technical skills|core skills|skills", 400),
+            resume_skills=skills,
             resume_experience=experience,
+            skill_gaps=gaps,
+            has_screening=latest is not None,
+            similar_roles=roles[:3],
+            latest_screening=screening_summary,
         )
+
+
+@router.post("/{candidate_id}/email-draft", response_model=EmailDraftResponse)
+async def generate_email_draft(
+    candidate_id: uuid.UUID,
+    payload: EmailDraftRequest,
+    request: Request,
+    _: CurrentUser = Depends(recruiter),
+) -> EmailDraftResponse:
+    async with request.app.state.session_factory() as session:
+        row = (
+            await session.execute(
+                select(Candidate, UploadBatch, Job)
+                .join(ResumeDocument, Candidate.document_id == ResumeDocument.id)
+                .join(UploadBatch, ResumeDocument.batch_id == UploadBatch.id)
+                .join(Job, UploadBatch.job_id == Job.id)
+                .where(Candidate.id == candidate_id)
+            )
+        ).one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Candidate not found")
+        candidate, _, job = row
+    display_name = str(candidate.profile_json.get("name") or "Candidate").replace("_", " ")
+    try:
+        draft = await _screening_crew(request.app).draft_email(
+            candidate_name=display_name,
+            job_title=job.title,
+            draft_type=payload.draft_type,
+        )
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail="AI email drafting is unavailable. Check the configured LLM provider.",
+        ) from error
+    return EmailDraftResponse(subject=draft.subject, body=draft.body)

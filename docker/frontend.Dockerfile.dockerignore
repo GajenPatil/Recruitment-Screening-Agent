@@ -1,0 +1,10 @@
+**
+!frontend/
+!frontend/**
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/npm-debug.log*
+frontend/.env*
+!docker/
+!docker/nginx.conf

@@ -1,3 +1,4 @@
+import uuid
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Request
@@ -49,16 +50,33 @@ async def _count(session, model, *conditions) -> int:  # type: ignore[no-untyped
 
 
 @router.get("/overview", response_model=AnalyticsOverview)
-async def overview(request: Request, _: CurrentUser = Depends(viewer)) -> AnalyticsOverview:
+async def overview(
+    request: Request, job_id: uuid.UUID | None = None, _: CurrentUser = Depends(viewer)
+) -> AnalyticsOverview:
     async with request.app.state.session_factory() as session:
-        jobs = await _count(session, Job)
-        batches = await _count(session, UploadBatch)
-        documents = await _count(session, ResumeDocument)
-        candidates = await _count(session, Candidate)
-        needs_review = await _count(session, Candidate, Candidate.requires_human_review.is_(True))
+        job_filter = (Job.id == job_id,) if job_id else ()
+        batch_filter = (UploadBatch.job_id == job_id,) if job_id else ()
+        document_ids = select(ResumeDocument.id).join(UploadBatch).where(*batch_filter)
+        document_filter = (ResumeDocument.id.in_(document_ids),) if job_id else ()
+        candidate_filter = (Candidate.document_id.in_(document_ids),) if job_id else ()
+        run_filter = (ScreeningRun.job_id == job_id,) if job_id else ()
+        screening_filter = (
+            (CandidateScreening.run_id.in_(select(ScreeningRun.id).where(*run_filter)),)
+            if job_id
+            else ()
+        )
+        decision_filter = (CandidateDisposition.job_id == job_id,) if job_id else ()
+        jobs = await _count(session, Job, *job_filter)
+        batches = await _count(session, UploadBatch, *batch_filter)
+        documents = await _count(session, ResumeDocument, *document_filter)
+        candidates = await _count(session, Candidate, *candidate_filter)
+        needs_review = await _count(
+            session, Candidate, *candidate_filter, Candidate.requires_human_review.is_(True)
+        )
         completed = await _count(
             session,
             CandidateScreening,
+            *screening_filter,
             CandidateScreening.status.in_(
                 [
                     CandidateScreeningStatus.COMPLETED,
@@ -66,34 +84,36 @@ async def overview(request: Request, _: CurrentUser = Depends(viewer)) -> Analyt
                 ]
             ),
         )
-        decisions_total = await _count(session, CandidateDisposition)
+        decisions_total = await _count(session, CandidateDisposition, *decision_filter)
         average = await session.scalar(
             select(func.avg(CandidateScreening.total_score)).where(
-                CandidateScreening.total_score.is_not(None)
+                *screening_filter, CandidateScreening.total_score.is_not(None)
             )
         )
         run_counts = dict(
             (
                 await session.execute(
-                    select(ScreeningRun.status, func.count()).group_by(ScreeningRun.status)
+                    select(ScreeningRun.status, func.count())
+                    .where(*run_filter)
+                    .group_by(ScreeningRun.status)
                 )
             ).all()
         )
         decision_counts = dict(
             (
                 await session.execute(
-                    select(CandidateDisposition.decision, func.count()).group_by(
-                        CandidateDisposition.decision
-                    )
+                    select(CandidateDisposition.decision, func.count())
+                    .where(*decision_filter)
+                    .group_by(CandidateDisposition.decision)
                 )
             ).all()
         )
         retrieval_counts = dict(
             (
                 await session.execute(
-                    select(ScreeningRun.retrieval_mode, func.count()).group_by(
-                        ScreeningRun.retrieval_mode
-                    )
+                    select(ScreeningRun.retrieval_mode, func.count())
+                    .where(*run_filter)
+                    .group_by(ScreeningRun.retrieval_mode)
                 )
             ).all()
         )

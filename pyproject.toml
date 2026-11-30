@@ -1,0 +1,96 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "recruitment-screening-agent"
+version = "0.1.0"
+description = "Evidence-grounded recruitment screening agent"
+readme = {text = "Evidence-grounded recruitment screening agent", content-type = "text/plain"}
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "alembic>=1.14,<2",
+  "asyncpg>=0.30,<1",
+  "fastapi>=0.115,<1",
+  "httpx>=0.28,<1",
+  "pydantic-settings>=2.7,<3",
+  "pyjwt>=2.10,<3",
+  "python-multipart>=0.0.20,<1",
+  "sqlalchemy[asyncio]>=2.0.36,<3",
+  "structlog>=24.4,<26",
+  "uvicorn[standard]>=0.34,<1",
+]
+
+[project.optional-dependencies]
+ingestion = [
+  "docling[rapidocr]>=2.81,<3",
+  "pypdfium2>=4.30,<5",
+  "python-docx>=1.1,<2",
+]
+rag = [
+  "qdrant-client>=1.15,<2",
+  "sentence-transformers>=5.1,<6",
+]
+agents = [
+  "crewai>=1.15,<2",
+]
+mcp = [
+  "mcp>=2,<3",
+]
+dev = [
+  "aiosqlite>=0.20,<1",
+  "mypy>=1.14,<2",
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.25,<1",
+  "pytest-cov>=6,<7",
+  "ruff>=0.9,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/recruitment_agent"]
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers --cov=backend/recruitment_agent --cov-report=term-missing"
+asyncio_mode = "auto"
+testpaths = ["backend/tests"]
+pythonpath = ["backend"]
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+fail_under = 70
+show_missing = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/**" = ["S105", "S106"]
+"backend/recruitment_agent/api/**" = ["B008"]
+"backend/recruitment_agent/auth.py" = ["B008"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["backend.recruitment_agent"]
+
+[[tool.mypy.overrides]]
+module = ["docling.*", "pypdfium2.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["qdrant_client.*", "sentence_transformers.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["crewai.*"]
+ignore_missing_imports = true
+follow_imports = "skip"

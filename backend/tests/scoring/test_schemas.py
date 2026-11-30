@@ -61,3 +61,26 @@ def test_weighted_total_is_deterministic() -> None:
 def test_total_rejects_missing_criterion() -> None:
     with pytest.raises(ValueError, match="exactly once"):
         calculate_total(rubric(), [])
+
+
+def test_score_anchors_must_cover_full_range_without_gaps() -> None:
+    with pytest.raises(ValidationError, match="cover 0 through 100"):
+        RubricCriterion(
+            name="Python",
+            description="Python delivery",
+            weight=Decimal(100),
+            anchors=[
+                {
+                    "label": "Partial",
+                    "min_score": 20,
+                    "max_score": 60,
+                    "description": "Some evidence",
+                },
+                {
+                    "label": "Full",
+                    "min_score": 61,
+                    "max_score": 100,
+                    "description": "Strong evidence",
+                },
+            ],
+        )

@@ -1,8 +1,8 @@
 import uuid
 from decimal import Decimal
 
+from recruitment_agent.api.screening import rank_screenings
 from recruitment_agent.models import CandidateScreening, CandidateScreeningStatus
-from recruitment_agent.screening.service import rank_screenings
 
 
 def result(candidate_id: uuid.UUID, score: str | None) -> CandidateScreening:

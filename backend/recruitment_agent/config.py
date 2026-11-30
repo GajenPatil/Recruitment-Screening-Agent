@@ -28,16 +28,14 @@ class Settings(BaseSettings):
     access_token_ttl_minutes: int = Field(default=15, ge=1, le=1440)
     refresh_token_ttl_days: int = Field(default=7, ge=1, le=90)
     allow_public_registration: bool = True
-    llm_provider: Literal["groq", "openai", "anthropic"] = "groq"
+    llm_provider: Literal["groq", "gemini"] = "groq"
     groq_model: str = "openai/gpt-oss-20b"
-    openai_model: str = "gpt-5-mini"
-    anthropic_model: str = "claude-sonnet-4-5"
+    gemini_model: str = "gemini-2.5-flash"
     agent_timeout_seconds: int = Field(default=90, ge=10, le=600)
     agent_max_retries: int = Field(default=2, ge=0, le=5)
     agent_max_steps: int = Field(default=6, ge=1, le=20)
     groq_api_key: SecretStr | None = None
-    openai_api_key: SecretStr | None = None
-    anthropic_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: SecretStr | None = None
     qdrant_collection: str = "candidate_evidence_v1"
@@ -64,13 +62,16 @@ class Settings(BaseSettings):
                 raise ValueError("APP_SECRET_KEY must be changed in production")
             provider_key = {
                 "groq": self.groq_api_key,
-                "openai": self.openai_api_key,
-                "anthropic": self.anthropic_api_key,
+                "gemini": self.gemini_api_key,
             }[self.llm_provider]
             if provider_key is None or not provider_key.get_secret_value():
                 raise ValueError(f"API key is required for provider {self.llm_provider}")
             if self.allow_public_registration:
                 raise ValueError("Public registration must be disabled in production")
+            if any(origin == "*" for origin in self.cors_origins):
+                raise ValueError("Wildcard CORS origins are not allowed in production")
+            if self.database_url.startswith("sqlite+"):
+                raise ValueError("SQLite is not supported in production")
 
 
 @lru_cache

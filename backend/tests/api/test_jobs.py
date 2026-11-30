@@ -1,10 +1,12 @@
 import io
 import uuid
+from decimal import Decimal
 
 from docx import Document
 from fastapi import FastAPI
 from httpx import AsyncClient
 from recruitment_agent.models import User, UserRole
+from recruitment_agent.scoring.schemas import GeneratedRubric, RubricCriterion
 from recruitment_agent.security import TokenType, create_token
 
 
@@ -29,6 +31,19 @@ async def recruiter_headers(app: FastAPI) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+class FakeRubricCrew:
+    async def generate_rubric(self, **_: object) -> GeneratedRubric:
+        return GeneratedRubric(
+            criteria=[
+                RubricCriterion(name="Python", description="Python delivery", weight=Decimal(50)),
+                RubricCriterion(name="API design", description="API ownership", weight=Decimal(30)),
+                RubricCriterion(
+                    name="Reliability", description="Testing and operations", weight=Decimal(20)
+                ),
+            ]
+        )
+
+
 async def test_job_and_rubric_approval_flow(client: AsyncClient, app: FastAPI) -> None:
     headers = await recruiter_headers(app)
     job_response = await client.post(
@@ -38,6 +53,14 @@ async def test_job_and_rubric_approval_flow(client: AsyncClient, app: FastAPI) -
     )
     assert job_response.status_code == 201
     job_id = job_response.json()["id"]
+    app.state.screening_crew = FakeRubricCrew()
+
+    suggestion = await client.post(
+        f"/api/v1/jobs/{job_id}/rubric-suggestion",
+        headers=headers,
+    )
+    assert suggestion.status_code == 200
+    assert sum(Decimal(item["weight"]) for item in suggestion.json()["criteria"]) == Decimal(100)
 
     rubric_response = await client.post(
         f"/api/v1/jobs/{job_id}/rubrics",

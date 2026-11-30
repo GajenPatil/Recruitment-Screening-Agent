@@ -1,16 +1,44 @@
-import uuid
+from typing import Any, Literal
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from recruitment_agent import __version__
-from recruitment_agent.schemas import (
-    DependencyStatus,
-    HealthResponse,
-    ReadinessResponse,
-    RunAcceptedResponse,
-    RunRequest,
-)
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    service: str
+    version: str
+
+
+class DependencyStatus(BaseModel):
+    name: str
+    status: Literal["ok", "unavailable"]
+    detail: str | None = None
+
+
+class ReadinessResponse(BaseModel):
+    status: Literal["ready", "not_ready"]
+    dependencies: list[DependencyStatus]
+
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    request_id: str
+    fields: dict[str, Any] | None = None
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorDetail
+
+
+class RunRequest(BaseModel):
+    operation: Literal["parse_resume", "score_candidate", "generate_interview_questions"]
+    payload: dict[str, Any] = Field(default_factory=dict)
+
 
 router = APIRouter()
 
@@ -44,10 +72,15 @@ async def ready(request: Request, response: Response) -> ReadinessResponse:
 
 @router.post(
     "/run",
-    response_model=RunAcceptedResponse,
-    status_code=status.HTTP_202_ACCEPTED,
+    status_code=status.HTTP_501_NOT_IMPLEMENTED,
     tags=["agent"],
 )
-async def run_agent(_: RunRequest) -> RunAcceptedResponse:
-    """Reserve a typed, stable entry point; execution is added in the agent module."""
-    return RunAcceptedResponse(run_id=str(uuid.uuid4()))
+async def run_agent(_: RunRequest) -> None:
+    """Do not claim work was queued when no generic task runner exists."""
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail=(
+            "Generic agent execution is not enabled. Use the typed upload, screening, "
+            "and interview endpoints so every operation is authorized and persisted."
+        ),
+    )

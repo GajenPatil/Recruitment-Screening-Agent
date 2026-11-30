@@ -32,13 +32,11 @@ async def runtime_settings(
     settings = request.app.state.settings
     model = {
         "groq": settings.groq_model,
-        "openai": settings.openai_model,
-        "anthropic": settings.anthropic_model,
+        "gemini": settings.gemini_model,
     }[settings.llm_provider]
     provider_key = {
         "groq": settings.groq_api_key,
-        "openai": settings.openai_api_key,
-        "anthropic": settings.anthropic_api_key,
+        "gemini": settings.gemini_api_key,
     }[settings.llm_provider]
     return RuntimeSettingsResponse(
         environment=settings.app_env,

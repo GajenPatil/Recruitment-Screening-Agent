@@ -1,12 +1,79 @@
+import asyncio
 import json
-from typing import Protocol, TypeVar
+import time
+from typing import Any, Protocol, TypeVar
 
 import httpx
+import structlog
 from pydantic import BaseModel
 
 from recruitment_agent.config import Settings
 
 T = TypeVar("T", bound=BaseModel)
+logger = structlog.get_logger()
+
+
+class ProviderError(RuntimeError):
+    """Safe, classified provider failure that never includes prompts or credentials."""
+
+    def __init__(self, category: str, *, retryable: bool) -> None:
+        super().__init__(f"LLM provider request failed: {category}")
+        self.category = category
+        self.retryable = retryable
+
+
+async def _post_with_retries(
+    *, url: str, headers: dict[str, str], payload: dict[str, object], request_timeout: float
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    attempts = 3
+    async with httpx.AsyncClient(timeout=request_timeout) as client:
+        for attempt in range(1, attempts + 1):
+            try:
+                response = await client.post(url, headers=headers, json=payload)
+            except httpx.TimeoutException as error:
+                category, retryable = "timeout", True
+                last_error: Exception = error
+            except httpx.RequestError as error:
+                category, retryable = "unavailable", True
+                last_error = error
+            else:
+                if response.status_code in {401, 403}:
+                    raise ProviderError("authentication", retryable=False)
+                if response.status_code == 429:
+                    category, retryable = "rate_limited", True
+                    last_error = ProviderError(category, retryable=retryable)
+                elif response.status_code >= 500:
+                    category, retryable = "unavailable", True
+                    last_error = ProviderError(category, retryable=retryable)
+                elif response.is_error:
+                    raise ProviderError("request_rejected", retryable=False)
+                else:
+                    try:
+                        result: dict[str, Any] = response.json()
+                    except (ValueError, TypeError) as error:
+                        raise ProviderError("invalid_output", retryable=False) from error
+                    usage = result.get("usage") or result.get("usageMetadata") or {}
+                    logger.info(
+                        "llm_request_completed",
+                        duration_ms=round((time.perf_counter() - started) * 1000),
+                        attempts=attempt,
+                        input_tokens=usage.get("prompt_tokens")
+                        or usage.get("promptTokenCount"),
+                        output_tokens=usage.get("completion_tokens")
+                        or usage.get("candidatesTokenCount"),
+                    )
+                    return result
+            if not retryable or attempt == attempts:
+                logger.warning(
+                    "llm_request_failed",
+                    category=category,
+                    duration_ms=round((time.perf_counter() - started) * 1000),
+                    attempts=attempt,
+                )
+                raise ProviderError(category, retryable=retryable) from last_error
+            await asyncio.sleep(0.25 * (2 ** (attempt - 1)))
+    raise ProviderError("unavailable", retryable=True)
 
 
 class StructuredLLM(Protocol):
@@ -37,58 +104,58 @@ class OpenAICompatibleStructuredLLM:
                 },
             },
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(
-                f"{self.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json=payload,
-            )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
-        return schema.model_validate(json.loads(content))
+        result = await _post_with_retries(
+            url=f"{self.base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            payload=payload,
+            request_timeout=self.timeout,
+        )
+        try:
+            choices = result["choices"]
+            content = choices[0]["message"]["content"]
+            return schema.model_validate(json.loads(content))
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise ProviderError("invalid_output", retryable=False) from error
 
 
-class AnthropicStructuredLLM:
+class GeminiStructuredLLM:
     def __init__(self, *, api_key: str, model: str, timeout: float = 90) -> None:
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
 
     async def complete(self, *, schema: type[T], schema_name: str, system: str, user: str) -> T:
-        tool = {
-            "name": schema_name,
-            "description": "Return the validated structured result",
-            "input_schema": schema.model_json_schema(),
-        }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={
-                    "x-api-key": self.api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                },
-                json={
-                    "model": self.model,
-                    "max_tokens": 4096,
+        result = await _post_with_retries(
+            url=(
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{self.model}:generateContent"
+            ),
+            headers={
+                "x-goog-api-key": self.api_key,
+                "content-type": "application/json",
+            },
+            payload={
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "generationConfig": {
                     "temperature": 0,
-                    "system": system,
-                    "messages": [{"role": "user", "content": user}],
-                    "tools": [tool],
-                    "tool_choice": {"type": "tool", "name": schema_name},
+                    "responseMimeType": "application/json",
+                    "responseJsonSchema": schema.model_json_schema(),
                 },
-            )
-        response.raise_for_status()
-        blocks = response.json()["content"]
-        result = next(block["input"] for block in blocks if block.get("type") == "tool_use")
-        return schema.model_validate(result)
+            },
+            request_timeout=self.timeout,
+        )
+        try:
+            content = result["candidates"][0]["content"]["parts"][0]["text"]
+            return schema.model_validate_json(content)
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise ProviderError("invalid_output", retryable=False) from error
 
 
 def build_structured_llm(settings: Settings) -> StructuredLLM:
     keys = {
         "groq": settings.groq_api_key,
-        "openai": settings.openai_api_key,
-        "anthropic": settings.anthropic_api_key,
+        "gemini": settings.gemini_api_key,
     }
     secret = keys[settings.llm_provider]
     if secret is None or not secret.get_secret_value():
@@ -101,15 +168,8 @@ def build_structured_llm(settings: Settings) -> StructuredLLM:
             model=settings.groq_model,
             timeout=settings.agent_timeout_seconds,
         )
-    if settings.llm_provider == "openai":
-        return OpenAICompatibleStructuredLLM(
-            base_url="https://api.openai.com/v1",
-            api_key=api_key,
-            model=settings.openai_model,
-            timeout=settings.agent_timeout_seconds,
-        )
-    return AnthropicStructuredLLM(
+    return GeminiStructuredLLM(
         api_key=api_key,
-        model=settings.anthropic_model,
+        model=settings.gemini_model,
         timeout=settings.agent_timeout_seconds,
     )
