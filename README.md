@@ -1,134 +1,176 @@
-# Recruitment Screening Agent
+# RecruitAI · Recruitment Screening Agent
 
-An evidence-grounded recruitment screening application for the RiSE Agentic AI capstone. The
-project includes a typed FastAPI service, secure resume ingestion, provenance-aware retrieval,
-multi-agent scoring, MCP tools, and a responsive React operations console.
+**Screen resumes against a job rubric. Review the evidence. Make the hiring decision.**
 
-## Implemented modules
+RecruitAI is a RiSE Agentic AI capstone project for recruiters. It brings job and
+rubric management, resume intake, evidence-backed screening, shortlisting,
+candidate comparison, and interview preparation into one workspace.
 
-- Typed FastAPI application factory, health and readiness contracts.
-- Validated environment configuration with production safety checks.
-- Async SQLAlchemy foundation with user and audit models.
-- JWT token creation/validation boundary and request correlation.
-- Initial Alembic migration, Docker definitions and CI workflow.
-- PDF/DOCX signature validation, bounded local storage and SHA-256 identity.
-- Docling extraction with RapidOCR configuration and page/block provenance mapping.
-- Prompt-injection detection that treats uploaded resumes as untrusted content.
-- Authenticated job-linked upload batches with multi-file REST upload endpoints.
-- Persisted batch/document states and background extraction with partial-failure handling.
-- PostgreSQL entities for jobs, batches, resume documents and candidate profiles.
-- Provenance-preserving evidence chunking with stable chunk identifiers.
-- Sentence Transformer query/document adapter and Qdrant vector-store adapter.
-- Candidate-filtered semantic retrieval, second-stage reranking and citation-bearing results.
-- Retrieval evaluation utilities for recall@k and mean reciprocal rank.
-- Versioned recruiter-editable rubrics with explicit immutable approval.
-- AI-assisted job-description rubric drafts that remain editable and require recruiter approval.
-- Groq-primary structured output gateway with a Gemini adapter and validated JSON-schema output.
-- Evidence matcher, independent reviewer and interview-question workflows with bounded retries.
-- Deterministic weighted totals and local rejection of unsupported citations.
-- Persisted screening runs, deterministic ranked results and job shortlists.
-- Background matcher/reviewer execution with criterion-level retrieval, citation verification,
-  persisted scores and explicit provider-failure states.
-- Live Sentence Transformer/Qdrant retrieval with cross-encoder reranking, candidate filters,
-  recorded retrieval mode and a deterministic lexical fallback.
-- Human-owned candidate dispositions stored separately from AI screening outputs.
-- Structured interview-invite and rejection email drafts that are never sent automatically.
-- Official MCP SDK v2 server exposing resume parsing, scoring and interview-question tools.
-- Document Intelligence `extract_fields` client adapter with contract-test coverage.
-- Responsive React/Vite console with JWT authentication, dashboard, live job/rubric management,
-  resume batch upload/processing, candidate directory, workflow navigation, charts, dark mode
-  and route-level empty states for the remaining operations screens.
-- Production frontend image with Nginx SPA routing and Compose integration.
-- Automated unit and API tests with a 70% coverage gate.
+**Python · FastAPI · React · Vite · PostgreSQL · Qdrant · Groq/Gemini · MCP**
 
-## Project layout
+[Features](#implemented-features) · [Workflow](#project-workflow) ·
+[Setup](#installation-on-windows) · [Testing](#testing-and-evaluation) ·
+[Documentation](#technical-documentation)
 
-- `frontend/` contains the React interface and its Vite configuration.
-- `backend/recruitment_agent/` contains the FastAPI API, screening workflow, and MCP services.
-- `backend/migrations/` contains database migrations. `backend/tests/` contains backend tests.
-- The repository root contains shared Docker and local development configuration.
-- See [Product context](docs/PRODUCT.md) for recruiter workflows and [Design system](docs/DESIGN.md) for interface conventions.
-- See [Project audit](docs/PROJECT_AUDIT.md), [Architecture](docs/ARCHITECTURE.md), and
-  [Agent workflow](docs/AGENT_WORKFLOW.md) for verified behavior and production limitations.
+## Problem and objective
 
-## Local development
+Recruiters need to compare many resumes against the same job requirements and
+understand what supports each evaluation. RecruitAI structures the process around
+approved rubric versions, cited resume evidence, and recruiter-owned decisions.
 
-### Local evaluation results
+## Implemented features
 
-On November 30, 2026, the combined suite passed 104 backend tests (74.02% coverage)
-and 4 frontend tests. The backend total includes 25 synthetic upload evaluations with
-explicit expected outputs.
+| Area | What you can do |
+|---|---|
+| Dashboard and analytics | Inspect candidate pipeline counts and screening activity |
+| Jobs and rubrics | Enter or import a job description, edit a draft rubric, and approve a version |
+| Resume ingestion | Upload PDF and DOCX resumes individually or in ZIP batches and track processing |
+| Screening | Run the matcher and reviewer, inspect criterion scores, and read cited resume passages |
+| Candidate directory | Review profiles, skills, experience, evidence coverage, and gaps |
+| Shortlist and compare | Save recruiter decisions and compare compatible completed evaluations |
+| Interview preparation | Generate technical and behavioral questions for shortlisted candidates |
+| Email drafts | Prepare editable interview invitations and rejection drafts |
+| Settings and MCP | Inspect integration configuration and use the recruitment and document extraction tool contracts |
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React, Vite, React Router, TanStack Query, Recharts |
+| API and authentication | FastAPI, Uvicorn, Pydantic, JWT |
+| Data | PostgreSQL, async SQLAlchemy, Alembic |
+| Extraction | Docling, RapidOCR, Python DOCX fallback |
+| Retrieval | Sentence Transformers, Qdrant, cross-encoder reranking, lexical fallback |
+| AI | Structured Groq or Gemini output with a matcher and reviewer workflow |
+| Deployment and checks | Docker Compose, Nginx, GitHub Actions, pytest, Vitest, Ruff, mypy |
+
+## System architecture
+
+The React console calls the FastAPI REST API. PostgreSQL stores jobs, rubric
+versions, candidate profiles, screening runs, and decisions. Uploaded documents
+are stored separately. The screening workflow takes extracted resume blocks,
+prepares evidence for retrieval, and sends relevant passages to the configured
+model provider. Results retain citations and evaluation status.
+
+## Project workflow
+
+1. **Create a job.** Enter the job description and define the criteria recruiters will use.
+2. **Approve a rubric.** Review the weights and scoring anchors, then approve the rubric version.
+3. **Upload resumes.** Follow batch processing and check extraction warnings before screening.
+4. **Screen candidates.** Select the job and start a run. Blind screening masks identifying information before evidence retrieval and model calls.
+5. **Review the evidence.** The matcher proposes criterion scores and citations. The reviewer checks supporting evidence, and Python calculates the weighted total.
+6. **Record a decision.** Inspect the candidate profile, then shortlist, hold, or reject. Compare compatible shortlisted candidates and prepare interview questions or an editable email draft.
+
+The total is `sum(criterion score × approved weight / 100)`, rounded to two decimal places.
+A criterion without evidence earns zero and retains its weight in the total.
+Verified evidence coverage is shown separately. Incomplete or provisional evaluations
+are excluded from completed rankings. The recruiter makes the final decision and sends any messages.
+
+## Project structure
+
+```text
+backend/
+  recruitment_agent/   FastAPI routes, ingestion, agents, retrieval, scoring, and MCP
+  migrations/          Alembic schema history
+  tests/               Backend tests and synthetic upload cases
+frontend/              React application, npm lockfile, and frontend tests
+docker/                Compose, Dockerfiles, and Nginx configuration
+docs/                  Architecture, API, design, and evaluation documentation
+pyproject.toml         Python dependency groups and tool configuration
+requirements.txt      pip entry point for local setup
+run-tests.ps1          Combined backend and frontend test runner
+```
+
+## Installation on Windows
+
+Use Python 3.11–3.13, a Vite-compatible Node.js 22 installation, and PostgreSQL.
+For vector retrieval, configure Qdrant. Configure a Groq or Gemini key for live model calls.
+
+From the repository root:
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+npm.cmd --prefix frontend ci
+```
+
+The requirements file installs the local package with its ingestion, retrieval,
+MCP, and development extras. Dependency versions are managed in
+[`pyproject.toml`](pyproject.toml).
+
+### Configuration
+
+| Setting | Purpose |
+|---|---|
+| `DATABASE_URL`, `APP_SECRET_KEY` | Database connection and private token-signing secret |
+| `LLM_PROVIDER`, `GROQ_API_KEY`, `GEMINI_API_KEY` | Select the provider and set its API key |
+| `QDRANT_URL`, `QDRANT_COLLECTION`, `QDRANT_API_KEY` | Configure vector retrieval |
+| `UPLOAD_DIRECTORY`, `MAX_UPLOAD_BYTES` | Set resume storage and per-file size limit |
+| `DOCUMENT_INTELLIGENCE_MCP_URL` | Optional document extraction service URL |
+| `CORS_ORIGINS` | Allowed browser origins |
+| `VITE_API_URL` | Public API base URL in `frontend/.env.local` |
+
+Keep credentials in the private root `.env`. The [example configuration](.env.example)
+lists the remaining settings.
+
+## Run the project
+
+In the first terminal, from the root:
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
+.\.venv\Scripts\python.exe -m uvicorn recruitment_agent.app:app --app-dir backend --reload
+```
+
+In a second terminal, also from the root:
+
+```powershell
+npm.cmd --prefix frontend run dev
+```
+
+Open `http://localhost:5173`. Swagger UI is at `http://localhost:8000/docs`, and
+the schema is at `http://localhost:8000/openapi.json`. See [API routes](docs/API.md)
+and the [MCP guide](docs/MCP.md) for integration details.
+
+For container deployment, configure `.env` and run:
+
+```powershell
+docker compose --project-directory . -f docker/compose.yml up --build
+```
+
+## Mentor demonstration
+
+Use synthetic resumes to show one complete screening run. Open an approved rubric,
+expand an evaluation, and trace one criterion score back to its resume quotation.
+Then save a shortlist decision and show where interview questions appear. If a run
+is incomplete, show its status and explain the difference between failed processing
+and missing resume evidence.
+
+## Testing and evaluation
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\run-tests.ps1
 ```
 
+| Check | Recorded result on November 30, 2026 |
+|---|---|
+| Backend suite | 104 passed with 74.02% coverage |
+| Synthetic upload evaluation | 25 passed, included in the backend count |
+| Frontend suite | 4 passed across 3 test files |
+| Docker Compose configuration | Passed configuration validation |
+
 See the [test cases](docs/TEST_CASES.md) and [evaluation report](docs/EVALUATION_REPORT.md)
-for the executed checks and limitations.
+for the expected outputs and actual results.
 
-Requires Python 3.11–3.13. PostgreSQL is required outside tests.
+## Limitations
 
-```shell
-python -m venv .venv
-.venv/Scripts/python -m pip install -e ".[dev,ingestion]"
-copy .env.example .env
-.venv/Scripts/python -m uvicorn recruitment_agent.app:app --app-dir backend --reload
-```
+- Automated provider checks use test doubles. Live scoring accuracy and production retrieval quality remain unverified.
+- The evaluation run checked Compose configuration. Runtime container isolation and live external MCP behavior remain unverified.
+- Screening uses in-process background work. Production deployments that require durable retries need a persistent job queue.
 
-Open `http://localhost:8000/docs`. Run checks with:
+## Technical documentation
 
-```shell
-.venv/Scripts/python -m ruff check backend
-.venv/Scripts/python -m mypy backend/recruitment_agent
-.venv/Scripts/python -m pytest
-```
-
-Run the frontend separately with Node.js 22:
-
-```shell
-cd frontend
-npm ci
-npm run dev
-```
-
-Open `http://localhost:5173`. Production frontend checks are `npm run build` and
-`npm run test`.
-
-### How screening scores are calculated
-
-Each approved rubric criterion is scored from 0 to 100 against explicit anchors. Python computes
-the final value as `sum(criterion score × approved weight / 100)` and rounds once to two decimal
-places. A missing-evidence criterion receives zero while its weight remains in the denominator,
-so gaps cannot inflate the total. Evidence coverage is reported separately as the percentage of
-rubric weight backed by reviewer-verified quotations.
-
-Only completed evaluations from the same job, rubric version, and screening mode are ranked.
-Ties are resolved deterministically by candidate ID. Provider, retrieval, citation, or reviewer
-failures remain visible as incomplete/provisional evaluations and are never ranked as zeros.
-Blind mode redacts identity fields before retrieval and model calls. Candidate messages remain
-drafts; the recruiter makes the final decision and sends any communication.
-
-Apply the initial PostgreSQL migration with:
-
-```shell
-.venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
-```
-
-Docker configuration is grouped in `docker/`. From the repository root, after configuring
-`.env`, run `docker compose --project-directory . -f docker/compose.yml up --build`. The API container
-applies Alembic migrations before startup; PostgreSQL, Qdrant, API, web and persistent upload
-storage are included. Docker is not available in the current development environment, so the
-Compose stack has not been executed here, though its YAML and dependency conditions were
-validated locally.
-
-Docling DOCX extraction has been exercised locally. PDF/OCR is configured through RapidOCR,
-but a model-backed image-only PDF smoke test has not yet run. The Qdrant adapter has been
-exercised against Qdrant's in-memory engine, but retrieval quality has not yet been measured on
-the labeled benchmark. Cloud provider calls have not run because no API credentials were
-supplied; deterministic test doubles verify orchestration without inventing provider results.
-The Document Intelligence adapter is contract-tested against a fake MCP peer; a live integration
-is not claimed. Authentication, dashboard, job/rubric management, resume upload and candidate
-directory, screening, shortlist, comparison, interview preparation, analytics and
-safe runtime settings screens are implemented with REST-backed data. Advanced features, live cloud
-provider validation, durable queue infrastructure, and full labeled retrieval/scoring evaluations
-remain subsequent modules.
+- [Product context](docs/PRODUCT.md) and [design system](docs/DESIGN.md)
+- [Architecture](docs/ARCHITECTURE.md) and [agent workflow](docs/AGENT_WORKFLOW.md)
+- [Low-level design](docs/LLD.md) and [project audit](docs/PROJECT_AUDIT.md)

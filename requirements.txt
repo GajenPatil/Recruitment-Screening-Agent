@@ -1,0 +1,2 @@
+# Run from the repository root. Versions are defined in pyproject.toml.
+-e .[dev,ingestion,rag,mcp]
