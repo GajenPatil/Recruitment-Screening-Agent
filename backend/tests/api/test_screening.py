@@ -292,12 +292,14 @@ async def test_screening_run_executes_and_persists_results(
     )
     assert generated.status_code == 201
     assert generated.json()["questions"][0]["category"] == "technical"
-    assert len(
-        [item for item in generated.json()["questions"] if item["category"] == "technical"]
-    ) == 5
-    assert len(
-        [item for item in generated.json()["questions"] if item["category"] == "behavioral"]
-    ) == 5
+    assert (
+        len([item for item in generated.json()["questions"] if item["category"] == "technical"])
+        == 5
+    )
+    assert (
+        len([item for item in generated.json()["questions"] if item["category"] == "behavioral"])
+        == 5
+    )
     history = await client.get(
         f"/api/v1/jobs/{job_id}/candidates/{candidate_id}/interview-questions",
         headers=headers,

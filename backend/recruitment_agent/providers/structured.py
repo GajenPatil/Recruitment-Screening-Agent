@@ -58,8 +58,7 @@ async def _post_with_retries(
                         "llm_request_completed",
                         duration_ms=round((time.perf_counter() - started) * 1000),
                         attempts=attempt,
-                        input_tokens=usage.get("prompt_tokens")
-                        or usage.get("promptTokenCount"),
+                        input_tokens=usage.get("prompt_tokens") or usage.get("promptTokenCount"),
                         output_tokens=usage.get("completion_tokens")
                         or usage.get("candidatesTokenCount"),
                     )

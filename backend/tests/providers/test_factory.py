@@ -35,11 +35,7 @@ async def test_gemini_validates_structured_output(monkeypatch: pytest.MonkeyPatc
 
     async def fake_post(**kwargs: Any) -> dict[str, Any]:
         captured.update(kwargs)
-        return {
-            "candidates": [
-                {"content": {"parts": [{"text": '{"decision":"review"}'}]}}
-            ]
-        }
+        return {"candidates": [{"content": {"parts": [{"text": '{"decision":"review"}'}]}}]}
 
     monkeypatch.setattr("recruitment_agent.providers.structured._post_with_retries", fake_post)
     provider = GeminiStructuredLLM(api_key="secret", model="gemini-test")
