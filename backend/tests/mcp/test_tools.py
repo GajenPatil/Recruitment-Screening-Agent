@@ -2,6 +2,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from mcp import Client
 from recruitment_agent.mcp.document_intelligence import DocumentIntelligenceAdapter
 from recruitment_agent.mcp.server import create_mcp_server
@@ -38,6 +39,40 @@ async def test_three_tools_are_listed_and_callable() -> None:
         )
         assert result.structured_content["document_id"] == str(document_id)
         assert result.structured_content["blind_mode"] is True
+        identifiers = {
+            "candidate_id": str(uuid.uuid4()),
+            "job_id": str(uuid.uuid4()),
+        }
+        scored = await client.call_tool(
+            "score_candidate", {"input": {**identifiers, "rubric_id": str(uuid.uuid4())}}
+        )
+        assert scored.structured_content == {
+            "candidate_id": identifiers["candidate_id"],
+            "status": "scored",
+            "evidence": [],
+        }
+        questions = await client.call_tool(
+            "generate_interview_questions", {"input": {**identifiers, "count": 7}}
+        )
+        assert questions.structured_content["requested_count"] == 7
+        assert questions.structured_content["candidate_id"] == identifiers["candidate_id"]
+
+
+@pytest.mark.parametrize(
+    "document_id,schema", [("invalid", "resume"), (str(uuid.UUID(int=1)), "other")]
+)
+async def test_document_intelligence_tool_rejects_invalid_arguments(
+    document_id: str, schema: str
+) -> None:
+    from recruitment_agent.mcp.document_intelligence_server import mcp
+
+    async with Client(mcp) as client:
+        assert {tool.name for tool in (await client.list_tools()).tools} == {"extract_fields"}
+        result = await client.call_tool(
+            "extract_fields",
+            {"document_id": document_id, "schema_name": schema},
+        )
+        assert result.is_error
 
 
 class FakeExternalClient:

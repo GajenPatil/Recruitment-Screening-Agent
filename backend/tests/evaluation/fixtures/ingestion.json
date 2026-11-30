@@ -1,0 +1,177 @@
+[
+  {
+    "id": "ING-B1",
+    "filename": "resume.exe",
+    "content": "000102ff",
+    "limit": 64,
+    "expected": "unsupported_type"
+  },
+  {
+    "id": "ING-B2",
+    "filename": "resume.png",
+    "content": "000102ff",
+    "limit": 64,
+    "expected": "unsupported_type"
+  },
+  {
+    "id": "ING-B3",
+    "filename": "resume.txt",
+    "content": "000102ff",
+    "limit": 64,
+    "expected": "unsupported_type"
+  },
+  {
+    "id": "ING-B4",
+    "filename": "resume.pdf.exe",
+    "content": "000102ff",
+    "limit": 64,
+    "expected": "unsupported_type"
+  },
+  {
+    "id": "ING-B5",
+    "filename": "resume.bin",
+    "content": "000102ff",
+    "limit": 64,
+    "expected": "unsupported_type"
+  },
+  {
+    "id": "ING-B6",
+    "filename": "resume.doc",
+    "content": "000102ff",
+    "limit": 64,
+    "expected": "unsupported_type"
+  },
+  {
+    "id": "ING-B7",
+    "filename": "resume.csv",
+    "content": "000102ff",
+    "limit": 64,
+    "expected": "unsupported_type"
+  },
+  {
+    "id": "ING-B8",
+    "filename": "resume-7.pdf",
+    "content": "00",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B9",
+    "filename": "resume-8.pdf",
+    "content": "504446",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B10",
+    "filename": "resume-9.pdf",
+    "content": "25504446",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B11",
+    "filename": "resume-10.pdf",
+    "content": "efbbbf255044462d",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B12",
+    "filename": "resume-11.pdf",
+    "content": "20255044462d",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B13",
+    "filename": "resume-12.pdf",
+    "content": "255044662b",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B14",
+    "filename": "resume-13.pdf",
+    "content": "504b0304",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B15",
+    "filename": "resume-14.docx",
+    "content": "00",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B16",
+    "filename": "resume-15.docx",
+    "content": "504b0304",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B17",
+    "filename": "resume-16.docx",
+    "content": "255044462d",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B18",
+    "filename": "resume-17.docx",
+    "content": "504b0506",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B19",
+    "filename": "resume-18.docx",
+    "content": "504b0102",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B20",
+    "filename": "resume-19.docx",
+    "content": "7b7d",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B21",
+    "filename": "resume-20.docx",
+    "content": "ffd8",
+    "limit": 64,
+    "expected": "mime_mismatch"
+  },
+  {
+    "id": "ING-B22",
+    "filename": "",
+    "content": "255044462d",
+    "limit": 64,
+    "expected": "missing_filename"
+  },
+  {
+    "id": "ING-B23",
+    "filename": "empty.pdf",
+    "content": "",
+    "limit": 64,
+    "expected": "empty_file"
+  },
+  {
+    "id": "ING-B24",
+    "filename": "large.pdf",
+    "content": "255044462d313233",
+    "limit": 7,
+    "expected": "file_too_large"
+  },
+  {
+    "id": "ING-C25",
+    "filename": "valid.PDF",
+    "content": "255044462d313233",
+    "limit": 8,
+    "expected": "pdf"
+  }
+]

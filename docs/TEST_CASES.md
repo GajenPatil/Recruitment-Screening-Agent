@@ -30,5 +30,24 @@
 | MCP-001 | MCP | Three own tools | Schema and behavior tests pass | Passed |
 | MCP-002 | Integration | Fake extract_fields | Adapter contract passes | Passed |
 
-The register will contain at least 30 parsing cases and 25 agent evaluation cases before the
-final verification phase. Actual results and pass/fail status are added only after execution.
+## Synthetic upload evaluation
+
+The executable [fixture manifest](../backend/tests/evaluation/fixtures/ingestion.json) lists
+all 25 cases with input bytes, size limits, and exact expected outputs. These cases evaluate the
+upload validator. They do not measure AI candidate scoring quality.
+
+| Fixture IDs | Count | Expected output |
+|---|---:|---|
+| ING-B1 through ING-B7 | 7 | `unsupported_type` for unsupported filenames containing binary data |
+| ING-B8 through ING-B14 | 7 | `mime_mismatch` for incorrect or truncated PDF signatures |
+| ING-B15 through ING-B21 | 7 | `mime_mismatch` for malformed or non-DOCX input |
+| ING-B22 | 1 | `missing_filename` |
+| ING-B23 | 1 | `empty_file` |
+| ING-B24 | 1 | `file_too_large` at one byte over the limit |
+| ING-C25 | 1 | `pdf` for uppercase extension at the exact limit |
+
+The MCP suite calls `parse_resume`, `score_candidate`, and
+`generate_interview_questions` through an in-process client with a fake recruitment
+service. It calls the actual `extract_fields` server with an invalid UUID and
+an unsupported schema, expecting MCP errors in both cases. A fake external peer
+also verifies the adapter's successful extraction contract.

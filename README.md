@@ -53,6 +53,19 @@ multi-agent scoring, MCP tools, and a responsive React operations console.
 
 ## Local development
 
+### Local evaluation results
+
+On November 30, 2026, the combined suite passed 104 backend tests (74.02% coverage)
+and 4 frontend tests. The backend total includes 25 synthetic upload evaluations with
+explicit expected outputs.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\run-tests.ps1
+```
+
+See the [test cases](docs/TEST_CASES.md) and [evaluation report](docs/EVALUATION_REPORT.md)
+for the executed checks and limitations.
+
 Requires Python 3.11–3.13. PostgreSQL is required outside tests.
 
 ```shell
