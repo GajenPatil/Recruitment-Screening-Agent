@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, FileText, Play } from 'lucide-react';
+import { ChevronDown, FileText, Play, RefreshCw, Trash2 } from 'lucide-react';
 import { Badge, Card, EmptyState } from '../components/ui';
 import { api } from '../lib/api';
 
@@ -23,9 +23,13 @@ function scoreAssessment(score) {
     return 'Limited match';
 }
 
+function isQuotaLimited(result) {
+    return result.reviewer_findings?.some(finding => finding.code === 'provider_rate_limited');
+}
+
 function reviewerRationale(result, rationale) {
     if (result.status === 'needs_human_review') {
-        return 'This result uses the previous scoring model. Select “Score all from resumes” to evaluate the candidate with the current professional rubric.';
+        return 'This score is provisional because the evidence review did not complete. Use "Retry unverified" to try again without scoring verified candidates.';
     }
     return rationale;
 }
@@ -51,7 +55,7 @@ export default function Screening() {
         queryKey: ['screening-runs', jobId],
         queryFn: () => api(`/screening-runs?job_id=${jobId}`),
         enabled: Boolean(jobId),
-        refetchInterval: 3000,
+        refetchInterval: query => query.state.data?.some(run => inProgress(run.status)) ? 3000 : 12000,
     });
     const history = runs.data ?? [];
     const activeRun = history.find(run => run.id === runId) ?? history[0];
@@ -75,8 +79,30 @@ export default function Screening() {
         onSuccess: (run, payload) => refreshRuns(run, payload.job_id),
     });
     const automatic = useMutation({
-        mutationFn: ({ role, rescore }) => api(`/jobs/${role}/screen-unscored${rescore ? '?rescore=true' : ''}`, { method: 'POST' }),
+        mutationFn: ({ role, rescore, retry }) => api(
+            `/jobs/${role}/screen-unscored${retry ? '?retry_unverified=true' : rescore ? '?rescore=true' : ''}`,
+            { method: 'POST' },
+        ),
         onSuccess: (run, { role }) => refreshRuns(run, role),
+    });
+
+    const deleteRun = useMutation({
+        mutationFn: ({ id }) => api(`/screening-runs/${id}`, { method: 'DELETE' }),
+        onSuccess: async (_, { id, role }) => {
+            await queryClient.cancelQueries({ queryKey: ['screening-runs', role] });
+            queryClient.setQueryData(['screening-runs', role], current => current?.filter(run => run.id !== id));
+            setRunId(current => current === id ? '' : current);
+            queryClient.removeQueries({ queryKey: ['screening-results', id] });
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['screening-runs', role] }),
+                queryClient.invalidateQueries({ queryKey: ['shortlist-roster', role] }),
+                queryClient.invalidateQueries({ queryKey: ['shortlist', role] }),
+                queryClient.invalidateQueries({ queryKey: ['shortlisted-comparison', role] }),
+                queryClient.invalidateQueries({ queryKey: ['analytics'] }),
+                queryClient.invalidateQueries({ queryKey: ['candidates'] }),
+                queryClient.invalidateQueries({ queryKey: ['candidate-detail'] }),
+            ]);
+        },
     });
 
     const queueing = automatic.isPending || manual.isPending;
@@ -87,6 +113,7 @@ export default function Screening() {
     const activeRubric = rubrics.data?.find(rubric => rubric.id === activeRun?.rubric_id);
     const criteria = new Map((activeRubric?.criteria ?? []).map(criterion => [criterion.id, criterion]));
     const selectedIds = selectedCandidates.filter(id => names.has(id));
+    const quotaBlocked = results.data?.filter(isQuotaLimited).length ?? 0;
 
     function selectJob(role) {
         setJobId(role);
@@ -107,7 +134,7 @@ export default function Screening() {
             <header className="page-head">
                 <div>
                     <h1>Screening results</h1>
-                    <p>Review resume-based scores and follow the progress of screening runs.</p>
+                    <p>Review verified scores, check resume evidence, and track screening runs.</p>
                 </div>
             </header>
 
@@ -119,15 +146,23 @@ export default function Screening() {
                             {jobs.data?.map(job => <option key={job.id} value={job.id}>{job.title}</option>)}
                         </select>
                     </label>
-                    <button className="button" disabled={!jobId || !roster.length || queueing || scoring} onClick={() => automatic.mutate({ role: jobId, rescore: true })}>
-                        <Play size={16} aria-hidden="true"/> Score all from resumes
-                    </button>
+                    <div className="screening-toolbar-actions" role="group" aria-label="Screening actions">
+                        <button type="button" className="button screening-retry" disabled={!jobId || !roster.length || queueing || scoring} onClick={() => automatic.mutate({ role: jobId, retry: true })}>
+                            <Play size={16} aria-hidden="true"/> Retry unverified
+                        </button>
+                        <button type="button" className="button screening-rescore" disabled={!jobId || !roster.length || queueing || scoring} onClick={() => automatic.mutate({ role: jobId, rescore: true })}>
+                            <RefreshCw size={16} aria-hidden="true"/> Rescore all
+                        </button>
+                    </div>
                 </div>
-                <p className="screening-note">New uploads are scored automatically. Score all to recalculate existing results against the job’s rubric.</p>
+                <p className="screening-toolbar-help">
+                    {!jobId ? 'Select a job to review results and manage screening.'
+                        : 'Retry unverified skips verified results. Rescore all recalculates scores against the current rubric.'}
+                </p>
                 {jobs.isError && <p className="form-error" role="alert">Could not load jobs. <button className="text-button" onClick={() => jobs.refetch()}>Try again</button></p>}
                 {candidates.isError && <p className="form-error" role="alert">Could not load candidates. <button className="text-button" onClick={() => candidates.refetch()}>Try again</button></p>}
                 {automatic.isPending && <p className="screening-note" role="status">{automatic.variables.rescore ? 'Queueing scores…' : 'Checking for unscored resumes…'}</p>}
-                {automatic.isSuccess && automatic.variables.rescore && !automatic.data && <p className="screening-note" role="status">No eligible candidates were available to score.</p>}
+                {automatic.isSuccess && (automatic.variables.rescore || automatic.variables.retry) && !automatic.data && <p className="screening-note" role="status">{automatic.variables.retry ? 'No unverified resumes are ready to retry.' : 'No eligible candidates were available to score.'}</p>}
                 {automatic.isError && <p className="form-error" role="alert">Could not start automatic scoring. <button className="text-button" onClick={() => automatic.mutate(automatic.variables)}>Try again</button></p>}
 
                 {jobId && <details className="screening-manual">
@@ -173,30 +208,65 @@ export default function Screening() {
                     <Card>
                         <h2>Run history</h2>
                         <p className="screening-note">Select a run to view its results.</p>
+                        {deleteRun.variables?.role === jobId && deleteRun.isError
+                            && <p className="form-error" role="alert">{deleteRun.error.message || 'Could not delete the run.'}</p>}
+                        {deleteRun.variables?.role === jobId && deleteRun.isSuccess
+                            && <p className="screening-note" role="status">Run deleted.</p>}
                         {runs.isLoading ? <p className="screening-note" role="status">Loading runs…</p>
                             : runs.isError ? <p role="alert">Could not load runs. <button className="text-button" onClick={() => runs.refetch()}>Try again</button></p>
                             : !history.length ? <p className="screening-note">No runs yet for this job.</p>
                             : <div className="screening-run-list">
                                 {history.map(run => (
-                                    <button type="button" key={run.id} aria-pressed={activeRun?.id === run.id} onClick={() => setRunId(run.id)}>
-                                        <span><strong>{run.candidate_count} {run.candidate_count === 1 ? 'candidate' : 'candidates'}</strong><small>Run {run.id.slice(0, 8)}</small></span>
-                                        <StatusBadge status={run.status}/>
-                                    </button>
+                                    <div className="screening-run-row" key={run.id}>
+                                        <button className="screening-run-select" type="button" aria-pressed={activeRun?.id === run.id} onClick={() => setRunId(run.id)}>
+                                            <strong>{run.candidate_count} {run.candidate_count === 1 ? 'candidate' : 'candidates'}</strong>
+                                            <span className="screening-run-meta">
+                                                <small>Run {run.id.slice(0, 8)}</small>
+                                                <StatusBadge status={run.status}/>
+                                            </span>
+                                        </button>
+                                        {!inProgress(run.status) && <button
+                                            type="button"
+                                            className="screening-run-delete"
+                                            aria-label={`Delete run ${run.id.slice(0, 8)}`}
+                                            title="Delete run"
+                                            disabled={deleteRun.isPending}
+                                            onClick={() => {
+                                                if (window.confirm(`Delete run ${run.id.slice(0, 8)} and its results? This also clears Shortlist or Hold entries that lose their supporting evaluation. Resumes and candidate profiles will be kept. This cannot be undone.`)) {
+                                                    deleteRun.mutate({ id: run.id, role: jobId });
+                                                }
+                                            }}
+                                        ><Trash2 size={16} aria-hidden="true"/></button>}
+                                    </div>
                                 ))}
                             </div>}
                     </Card>
                     <Card>
                         <div className="section-title">
-                            <div><h2>Ranked results</h2><p>Expand a candidate to review the score breakdown.</p></div>
+                            <div><h2>Ranked results</h2><p>Expand a candidate to review the score breakdown and shortlist manually.</p></div>
                             {activeRun && <StatusBadge status={activeRun.status}/>}
                         </div>
-                        {activeRun && inProgress(activeRun.status) && <p className="screening-note" role="status">Scoring resumes. Results update automatically.</p>}
-                        {activeRun?.status === 'failed' && <p className="form-error" role="alert">This run failed. Use Score all from resumes to try again.</p>}
+                        {activeRun && inProgress(activeRun.status) && <p className="screening-note" role="status">
+                            {activeRun.processed_count == null
+                                ? 'Scoring resumes.'
+                                : `Screened ${activeRun.processed_count} of ${activeRun.candidate_count} resumes.`}
+                            {' Results update automatically.'}
+                        </p>}
+                        {activeRun?.status === 'failed' && <p className="form-error" role="alert">This run failed. Use Retry unverified to try again.</p>}
+                        {quotaBlocked > 0 && <p className="form-error" role="status">
+                            AI request limit reached. No score was saved for {quotaBlocked} {quotaBlocked === 1 ? 'candidate' : 'candidates'}.
+                            {' '}Use <strong>Retry unverified</strong> when AI scoring is available. No re-upload is needed.
+                        </p>}
                         {activeRun?.status === 'partial' && <p className="screening-note">Some candidates could not be scored in this run.</p>}
+                        {results.data?.length > 0 && <p className="screening-note">
+                            {results.data.filter(result => result.status === 'completed').length} verified
+                            {' · '}{results.data.filter(result => result.status === 'needs_human_review').length} needs review
+                        </p>}
                         {results.isError ? <p role="alert">Could not load results. <button className="text-button" onClick={() => results.refetch()}>Try again</button></p>
                             : results.isLoading ? <p className="screening-note" role="status">Loading scores…</p>
                             : results.data?.length ? <div className="screening-ranked-list">
-                                {results.data.map(result => <CandidateScore key={result.candidate_id} result={result} name={names.get(result.candidate_id) ?? 'Candidate'} criteria={criteria}/>) }
+                                {results.data.map(result => <CandidateScore key={result.candidate_id}
+                                    result={result} name={names.get(result.candidate_id) ?? 'Candidate'} criteria={criteria}/>)}
                             </div> : (!activeRun || !inProgress(activeRun.status)) && <p className="screening-note">No scores are available for this run.</p>}
                     </Card>
                 </div>
@@ -206,17 +276,19 @@ export default function Screening() {
 }
 
 function CandidateScore({ result, name, criteria }) {
+    const quotaLimited = isQuotaLimited(result);
     return <details className="screening-candidate-score">
         <summary>
             <span className="rank">{result.rank ? `#${result.rank}` : '—'}</span>
             <span className="screening-score-name">
                 <strong>{name}</strong>
-                <small>{result.provisional ? 'Provisional · not ranked' : scoreAssessment(result.total_score)}</small>
+                <small>{quotaLimited ? 'Waiting for AI scoring' : result.provisional ? 'Provisional · not ranked' : scoreAssessment(result.total_score)}</small>
             </span>
             <StatusBadge status={result.status}/>
-            <strong className="table-score">{result.total_score}<small> / 100</small></strong>
+            <strong className="table-score">{result.total_score == null ? '—' : <>{result.total_score}<small> / 100</small></>}</strong>
             <ChevronDown size={16} aria-hidden="true"/>
         </summary>
+        {quotaLimited ? <p className="screening-note">The AI provider reached its request limit. No score was assigned. Use <strong>Retry unverified</strong> when the limit resets.</p> : <>
         <div className="candidate-score-summary"><span><small>Evidence coverage</small><strong>{result.evidence_coverage ?? 0}%</strong></span><span><small>Rubric</small><strong>Version {result.rubric_version ?? '—'}</strong></span><span><small>Required gaps</small><strong>{result.required_gaps?.length ?? 0}</strong></span></div>
         <div className="screening-score-breakdown">
             {result.criterion_scores.map((score, index) => (
@@ -243,5 +315,6 @@ function CandidateScore({ result, name, criteria }) {
                 </section>
             ))}
         </div>
+        </>}
     </details>;
 }

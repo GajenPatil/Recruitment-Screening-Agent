@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import time
 from typing import Any, Protocol, TypeVar
 
@@ -8,6 +9,7 @@ import structlog
 from pydantic import BaseModel
 
 from recruitment_agent.config import Settings
+from recruitment_agent.observability import observe_llm_completion
 
 T = TypeVar("T", bound=BaseModel)
 logger = structlog.get_logger()
@@ -29,6 +31,7 @@ async def _post_with_retries(
     attempts = 3
     async with httpx.AsyncClient(timeout=request_timeout) as client:
         for attempt in range(1, attempts + 1):
+            delay = 0.25 * (2 ** (attempt - 1))
             try:
                 response = await client.post(url, headers=headers, json=payload)
             except httpx.TimeoutException as error:
@@ -43,6 +46,19 @@ async def _post_with_retries(
                 if response.status_code == 429:
                     category, retryable = "rate_limited", True
                     last_error = ProviderError(category, retryable=retryable)
+                    try:
+                        retry_after = float(response.headers.get("retry-after", ""))
+                    except ValueError:
+                        retry_after = 0
+                    delay = (
+                        max(retry_after, 1.0) + 0.25
+                        if math.isfinite(retry_after) and retry_after > 0
+                        else 2.0 ** attempt
+                    )
+                    remaining = request_timeout - (time.perf_counter() - started)
+                    # Do not hold a screening request until a long quota reset.
+                    if delay > 60.5 or delay + 5 >= remaining:
+                        raise last_error
                 elif response.status_code >= 500:
                     category, retryable = "unavailable", True
                     last_error = ProviderError(category, retryable=retryable)
@@ -71,7 +87,7 @@ async def _post_with_retries(
                     attempts=attempt,
                 )
                 raise ProviderError(category, retryable=retryable) from last_error
-            await asyncio.sleep(0.25 * (2 ** (attempt - 1)))
+            await asyncio.sleep(delay)
     raise ProviderError("unavailable", retryable=True)
 
 
@@ -87,34 +103,40 @@ class OpenAICompatibleStructuredLLM:
         self.timeout = timeout
 
     async def complete(self, *, schema: type[T], schema_name: str, system: str, user: str) -> T:
-        payload = {
-            "model": self.model,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": schema_name,
-                    "strict": True,
-                    "schema": schema.model_json_schema(),
+        with observe_llm_completion("groq", self.model, schema_name):
+            payload: dict[str, object] = {
+                "model": self.model,
+                "temperature": 0,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": schema_name,
+                        # Pydantic schemas can include optional fields; validate locally.
+                        "strict": False,
+                        "schema": schema.model_json_schema(),
+                    },
                 },
-            },
-        }
-        result = await _post_with_retries(
-            url=f"{self.base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            payload=payload,
-            request_timeout=self.timeout,
-        )
-        try:
-            choices = result["choices"]
-            content = choices[0]["message"]["content"]
-            return schema.model_validate(json.loads(content))
-        except (KeyError, IndexError, TypeError, ValueError) as error:
-            raise ProviderError("invalid_output", retryable=False) from error
+            }
+            if self.model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"} and schema_name in {
+                "matcher_output", "reviewer_output"
+            }:
+                payload["reasoning_effort"] = "low"
+            result = await _post_with_retries(
+                url=f"{self.base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                payload=payload,
+                request_timeout=self.timeout,
+            )
+            try:
+                choices = result["choices"]
+                content = choices[0]["message"]["content"]
+                return schema.model_validate(json.loads(content))
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                raise ProviderError("invalid_output", retryable=False) from error
 
 
 class GeminiStructuredLLM:
@@ -124,31 +146,32 @@ class GeminiStructuredLLM:
         self.timeout = timeout
 
     async def complete(self, *, schema: type[T], schema_name: str, system: str, user: str) -> T:
-        result = await _post_with_retries(
-            url=(
-                "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{self.model}:generateContent"
-            ),
-            headers={
-                "x-goog-api-key": self.api_key,
-                "content-type": "application/json",
-            },
-            payload={
-                "systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}]}],
-                "generationConfig": {
-                    "temperature": 0,
-                    "responseMimeType": "application/json",
-                    "responseJsonSchema": schema.model_json_schema(),
+        with observe_llm_completion("gemini", self.model, schema_name):
+            result = await _post_with_retries(
+                url=(
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{self.model}:generateContent"
+                ),
+                headers={
+                    "x-goog-api-key": self.api_key,
+                    "content-type": "application/json",
                 },
-            },
-            request_timeout=self.timeout,
-        )
-        try:
-            content = result["candidates"][0]["content"]["parts"][0]["text"]
-            return schema.model_validate_json(content)
-        except (KeyError, IndexError, TypeError, ValueError) as error:
-            raise ProviderError("invalid_output", retryable=False) from error
+                payload={
+                    "systemInstruction": {"parts": [{"text": system}]},
+                    "contents": [{"role": "user", "parts": [{"text": user}]}],
+                    "generationConfig": {
+                        "temperature": 0,
+                        "responseMimeType": "application/json",
+                        "responseJsonSchema": schema.model_json_schema(),
+                    },
+                },
+                request_timeout=self.timeout,
+            )
+            try:
+                content = result["candidates"][0]["content"]["parts"][0]["text"]
+                return schema.model_validate_json(content)
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                raise ProviderError("invalid_output", retryable=False) from error
 
 
 def build_structured_llm(settings: Settings) -> StructuredLLM:

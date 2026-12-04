@@ -23,7 +23,6 @@ The current repository layout is intentional and remains unchanged:
   RAG, MCP, authentication, persistence and configuration.
 - `backend/migrations/`: Alembic schema history.
 - `backend/tests/`: unit, integration, API and workflow tests.
-- `docker/`: Compose, images, Nginx and entrypoint configuration.
 - `docs/`: product, design, API, architecture, workflow and verification material.
 
 ## Runtime boundaries
@@ -56,7 +55,7 @@ object and vector retention.
 
 ## Deployment
 
-The Docker stack contains PostgreSQL, Qdrant, API, Nginx-served frontend and persistent upload
-storage. The API applies Alembic migrations before startup. Production must supply explicit secrets,
-non-wildcard CORS origins, disabled public registration, PostgreSQL, provider credentials, TLS at
-the ingress, and a durable task worker.
+Run FastAPI and Vite directly for local development. SQLite supports the local demo;
+Qdrant is optional for vector retrieval. Production must supply explicit secrets,
+non-wildcard CORS origins, disabled public registration, PostgreSQL, provider credentials,
+TLS at the ingress, and a durable task worker. Apply Alembic migrations before startup.

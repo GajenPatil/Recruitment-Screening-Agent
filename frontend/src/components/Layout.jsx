@@ -1,31 +1,109 @@
-import { BarChart3, BriefcaseBusiness, ChevronsUpDown, FileStack, LayoutDashboard, ListChecks, LogOut, Moon, Search, Settings, Sun, Upload, Users } from 'lucide-react';
-import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import {
+    BarChart3, BriefcaseBusiness, ChevronRight, ChevronsUpDown, FileStack,
+    LayoutDashboard, ListChecks, LogOut, Menu, Moon, Search, Settings, Sun, Upload, Users, X,
+} from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useTheme } from '../hooks/useTheme';
-import { Brand, Button } from './ui';
-const links = [
-    ['/', 'Overview', LayoutDashboard], ['/jobs', 'Jobs', BriefcaseBusiness], ['/uploads', 'Resume uploads', Upload],
-    ['/candidates', 'Candidates', Users], ['/screening', 'Screening results', ListChecks], ['/shortlist', 'Ranked shortlist', FileStack],
-    ['/compare', 'Compare', ChevronsUpDown], ['/interviews', 'Interviews', Search],
-    ['/analytics', 'Analytics', BarChart3], ['/settings', 'Settings', Settings],
+import { Brand } from './ui';
+import Welcome from '../pages/Welcome';
+
+const workflowLinks = [
+    ['/', 'Overview', LayoutDashboard],
+    ['/jobs', 'Jobs', BriefcaseBusiness],
+    ['/uploads', 'Resume uploads', Upload],
+    ['/candidates', 'Candidates', Users],
+    ['/screening', 'Screening results', ListChecks],
+    ['/shortlist', 'Shortlist', FileStack],
 ];
+const secondaryLinks = [
+    ['/compare', 'Compare', ChevronsUpDown],
+    ['/interviews', 'Interviews', Search],
+    ['/analytics', 'Analytics', BarChart3],
+    ['/settings', 'Settings', Settings],
+];
+
 export function Layout() {
     const { theme, toggle } = useTheme();
     const navigate = useNavigate();
-    if (!localStorage.getItem('refresh_token'))
-        return <Navigate to="/login" replace/>;
+    const { pathname } = useLocation();
+    const [menuOpen, setMenuOpen] = useState(false);
+    const menuButton = useRef(null);
+    const content = useRef(null);
+    const section = [...workflowLinks, ...secondaryLinks].find(([to]) => to === pathname)?.[1];
+
+    if (!localStorage.getItem('refresh_token')) {
+        return pathname === '/' ? <Welcome/> : <Navigate to="/login" replace/>;
+    }
+
     function signOut() {
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
         localStorage.removeItem('user_role');
-        navigate('/login');
+        navigate('/', { replace: true });
     }
-    return <div className="shell">
-    <a className="skip" href="#workspace-content">Skip to workspace content</a>
-    <aside className="sidebar">
-      <Brand/>
-      <nav aria-label="Main navigation">{links.map(([to, label, Icon]) => <NavLink key={to} to={to} end={to === '/'}><Icon size={18}/><span>{label}</span></NavLink>)}</nav>
-      <div className="sidebar-foot"><Button aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={toggle}>{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}<span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></Button></div>
-    </aside>
-    <main id="workspace-content"><header className="topbar"><div><strong>Recruitment workspace</strong></div><button className="sign-out" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={17}/><span>Sign out</span></button></header><div className="content"><Outlet /></div></main>
-  </div>;
+
+    function closeMenu() {
+        if (menuOpen) {
+            setMenuOpen(false);
+            content.current?.focus();
+        }
+    }
+
+    function navLink([to, label, Icon]) {
+        return (
+            <NavLink key={to} to={to} end={to === '/'} onClick={closeMenu}>
+                <Icon size={17} aria-hidden="true"/><span>{label}</span>
+            </NavLink>
+        );
+    }
+
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+
+    return (
+        <div className="shell">
+            <a className="skip" href="#workspace-content">Skip to workspace content</a>
+            <aside className="sidebar" onKeyDown={event => {
+                if (menuOpen && event.key === 'Escape') {
+                    setMenuOpen(false);
+                    menuButton.current?.focus();
+                }
+            }}>
+                <div className="sidebar-header">
+                    <Brand/>
+                    <button type="button" className="icon-button workspace-menu-toggle"
+                        ref={menuButton} aria-controls="workspace-navigation" aria-expanded={menuOpen}
+                        aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
+                        onClick={() => setMenuOpen(open => !open)}>
+                        {menuOpen ? <X size={20} aria-hidden="true"/> : <Menu size={20} aria-hidden="true"/>}
+                    </button>
+                </div>
+                <nav id="workspace-navigation" aria-label="Main navigation" data-open={menuOpen}>
+                    <div className="workspace-nav-group" role="group" aria-labelledby="hiring-nav-label">
+                        <span id="hiring-nav-label" className="workspace-nav-label">Hiring workflow</span>
+                        {workflowLinks.map(navLink)}
+                    </div>
+                    <div className="workspace-nav-group" role="group" aria-labelledby="tools-nav-label">
+                        <span id="tools-nav-label" className="workspace-nav-label">Workspace tools</span>
+                        {secondaryLinks.map(navLink)}
+                    </div>
+                </nav>
+            </aside>
+            <main id="workspace-content" ref={content} tabIndex={-1}>
+                <header className="topbar">
+                    <div className="workspace-breadcrumb"><span>Workspace</span><ChevronRight size={14} aria-hidden="true"/><strong>{section ?? 'Overview'}</strong></div>
+                    <div className="workspace-actions">
+                        <button type="button" className="icon-button" onClick={toggle}
+                            aria-label={`Switch to ${nextTheme} theme`} title={`Switch to ${nextTheme} theme`}>
+                            {theme === 'dark' ? <Sun size={17} aria-hidden="true"/> : <Moon size={17} aria-hidden="true"/>}
+                        </button>
+                        <button type="button" className="sign-out" aria-label="Sign out" onClick={signOut}>
+                            <LogOut size={17} aria-hidden="true"/><span>Sign out</span>
+                        </button>
+                    </div>
+                </header>
+                <div className="content"><Outlet/></div>
+            </main>
+        </div>
+    );
 }

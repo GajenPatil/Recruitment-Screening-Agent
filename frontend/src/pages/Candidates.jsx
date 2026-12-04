@@ -14,6 +14,7 @@ export default function Candidates() {
     const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api('/jobs') });
     const candidates = useQuery({ queryKey: ['candidates', jobId], queryFn: () => api(`/candidates${jobId ? `?job_id=${jobId}` : ''}`) });
     const jobNames = new Map((jobs.data ?? []).map(job => [job.id, job.title]));
+    const candidateNames = new Map((candidates.data ?? []).map(item => [item.id, item.profile.name ?? 'Unnamed candidate']));
     const selected = candidates.data?.find(candidate => candidate.id === (selectedId ?? candidateId));
     const details = useQuery({
         queryKey: ['candidate-detail', selected?.id],
@@ -54,16 +55,77 @@ export default function Candidates() {
                 {details.data.similar_roles.map(role => <li key={role.id}><strong>{role.title}</strong> · {role.matched_skills.join(', ')}</li>)}
             </ul> : <p>No matches based on listed skills and other job descriptions.</p>}
         </>}
+        {details.data && <details className="job-description candidate-portfolio">
+            <summary>Portfolio review</summary>
+            {details.data.portfolio_links?.length ? (
+                <>
+                    <p>Resume links for manual review. They do not affect screening scores.</p>
+                    <ul className="comparison-bullets">{details.data.portfolio_links.map(link => (
+                        <li key={link}><a className="text-button" href={link} target="_blank" rel="noopener noreferrer">
+                            {new URL(link).hostname} (new tab)
+                        </a></li>
+                    ))}</ul>
+                </>
+            ) : <p>No eligible HTTPS portfolio link was labeled in the resume.</p>}
+        </details>}
         <EmailDraft key={selected.id} candidateId={selected.id}/>
-    </Card>}<Card><div className="toolbar"><label><Search size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search names, skills, or summaries…" aria-label="Search candidates"/></label><select value={jobId} onChange={event => setJobId(event.target.value)} aria-label="Filter by job"><option value="">All jobs</option>{jobs.data?.map(job => <option value={job.id} key={job.id}>{job.title}</option>)}</select></div>{candidates.isLoading ? <div className="loading">Loading candidates…</div> : candidates.isError ? <EmptyState title="Could not load candidates" detail="Check your session and API connection."/> : !visible.length ? <EmptyState title="No processed candidates" detail="Upload and process resumes to populate this directory."/> : <div className="candidate-cards">{visible.map(candidate => <button className={`candidate-card ${selected?.id === candidate.id ? 'selected' : ''}`} key={candidate.id} onClick={() => setSelectedId(candidate.id)}><span className="record-icon">{candidate.requires_human_review ? <ShieldAlert size={19}/> : <FileCheck2 size={19}/>}</span><div><h3>{String(candidate.profile.name ?? 'Unnamed candidate')}</h3><p>{jobNames.get(candidate.job_id) ?? 'Unknown job'}</p><small>{String(candidate.profile.source_filename ?? candidate.document_id)}</small></div><span className={`badge ${candidate.requires_human_review ? 'badge-warn' : 'badge-good'}`}>{candidate.requires_human_review ? 'Needs review' : 'Ready'}</span></button>)}</div>}</Card></>;
+    </Card>}<EvidenceSearch key={jobId} jobId={jobId} names={candidateNames} onSelect={id => {
+        setSelectedId(id);
+        if (candidateId) setParams({});
+    }}/><Card><div className="toolbar"><label><Search size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search names, skills, or summaries…" aria-label="Search candidates"/></label><select value={jobId} onChange={event => setJobId(event.target.value)} aria-label="Filter by job"><option value="">All jobs</option>{jobs.data?.map(job => <option value={job.id} key={job.id}>{job.title}</option>)}</select></div>{candidates.isLoading ? <div className="loading">Loading candidates…</div> : candidates.isError ? <EmptyState title="Could not load candidates" detail="Check your session and API connection."/> : !visible.length ? <EmptyState title="No processed candidates" detail="Upload and process resumes to populate this directory."/> : <div className="candidate-cards">{visible.map(candidate => <button className={`candidate-card ${selected?.id === candidate.id ? 'selected' : ''}`} key={candidate.id} onClick={() => setSelectedId(candidate.id)}><span className="record-icon">{candidate.requires_human_review ? <ShieldAlert size={19}/> : <FileCheck2 size={19}/>}</span><div><h3>{String(candidate.profile.name ?? 'Unnamed candidate')}</h3><p>{jobNames.get(candidate.job_id) ?? 'Unknown job'}</p><small>{String(candidate.profile.source_filename ?? candidate.document_id)}</small></div><span className={`badge ${candidate.requires_human_review ? 'badge-warn' : 'badge-good'}`}>{candidate.requires_human_review ? 'Needs review' : 'Ready'}</span></button>)}</div>}</Card></>;
+}
+
+function EvidenceSearch({ jobId, names, onSelect }) {
+    const [query, setQuery] = useState('');
+    const search = useMutation({
+        mutationFn: ({ phrase, role }) => {
+            const queryParams = new URLSearchParams({ q: phrase });
+            if (role) queryParams.set('job_id', role);
+            return api(`/candidates/evidence-search?${queryParams}`);
+        },
+    });
+    const results = search.data;
+    return (
+        <details className="card form-card analytics-retrieval">
+            <summary>Search resume evidence</summary>
+            <form className="stack-form" onSubmit={event => {
+                event.preventDefault();
+                if (query.trim().length > 1) search.mutate({ phrase: query.trim(), role: jobId });
+            }}>
+                <label>Search the candidate pool
+                    <input value={query} onChange={event => setQuery(event.target.value)}
+                        placeholder="e.g. Python and FastAPI" minLength={2} maxLength={240} required/>
+                </label>
+                <button type="submit" className="button" disabled={search.isPending || query.trim().length < 2}>
+                    {search.isPending ? 'Searching…' : 'Search evidence'}
+                </button>
+            </form>
+            {search.isError && <p role="alert" className="form-error">Could not search resumes. Try again.</p>}
+            {results && <>
+                <p role="status" className="analytics-note">
+                    {results.hits.length} matching candidates · {results.mode === 'vector_reranked' ? 'Semantic search' : 'Keyword search'}
+                </p>
+                <ul className="comparison-bullets">
+                    {results.hits.map(hit => (
+                        <li key={hit.candidate_id}>
+                            <button type="button" className="text-button" onClick={() => onSelect(hit.candidate_id)}>
+                                {names.get(hit.candidate_id) ?? 'Open candidate'}
+                            </button>
+                            <p>{hit.quote}</p>
+                            {hit.page_number && <small>Resume page {hit.page_number}</small>}
+                        </li>
+                    ))}
+                </ul>
+            </>}
+        </details>
+    );
 }
 
 function ScreeningReview({ screening }) {
     const needsReview = screening.criteria.filter(item => item.evidence_status !== 'verified');
     return <section className="candidate-screening-review">
-        <div className="candidate-score-lead"><div><small>Overall score</small><strong>{screening.total_score}<span>/100</span></strong></div><div><small>Verified evidence coverage</small><strong>{screening.evidence_coverage}%</strong></div><div><small>Evaluation context</small><strong>Rubric v{screening.rubric_version} · {screening.screening_mode}</strong></div></div>
         <div className="section-title"><div><h3>Criterion review</h3><p>{needsReview.length ? `${needsReview.length} criterion item(s) need attention.` : 'Every scored criterion has verified evidence.'}</p></div><span className={`badge ${screening.status === 'completed' ? 'badge-good' : 'badge-warn'}`}>{screening.status.replaceAll('_', ' ')}</span></div>
-        <div className="candidate-criteria">{screening.criteria.map(item => <details key={item.criterion_id}><summary><span><strong>{item.name}</strong><small>{item.weight}% weight · {item.evidence_status.replaceAll('_', ' ')}</small></span><b>{item.score}/100</b></summary><div><p>{item.rationale}</p>{item.evidence?.length ? item.evidence.map((citation, index) => <blockquote key={index}><p>“{citation.quote}”</p><small>{citation.page_number ? `Page ${citation.page_number}` : 'Text extraction'}{citation.text_location ? ` · ${citation.text_location}` : ''}</small></blockquote>) : <p className="form-error">The resume did not establish this criterion.</p>}</div></details>)}</div>
+        <div className="candidate-criteria">{screening.criteria.map(item => <details key={item.criterion_id}><summary><span><strong>{item.name}</strong><small>{item.weight}% weight · {item.evidence_status.replaceAll('_', ' ')}</small></span></summary><div><p>{item.rationale}</p>{item.evidence?.length ? item.evidence.map((citation, index) => <blockquote key={index}><p>“{citation.quote}”</p><small>{citation.page_number ? `Page ${citation.page_number}` : 'Text extraction'}{citation.text_location ? ` · ${citation.text_location}` : ''}</small></blockquote>) : <p className="form-error">The resume did not establish this criterion.</p>}</div></details>)}</div>
     </section>;
 }
 

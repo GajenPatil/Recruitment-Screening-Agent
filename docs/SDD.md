@@ -44,7 +44,7 @@ prepares interviews. AI conclusions must be grounded in cited source material.
 - Evidence-backed scoring, review and deterministic weighted totals.
 - Ranked shortlists, comparisons and tailored interview questions.
 - Resume/JD indexing, semantic search, reranking and retrieval evaluation.
-- REST API, MCP server, automated tests and Docker Compose.
+- REST API, MCP server, and automated tests.
 
 ### Advanced
 

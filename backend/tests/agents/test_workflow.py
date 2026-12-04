@@ -5,7 +5,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 from recruitment_agent.agents.crewai_adapter import build_crewai_agents
-from recruitment_agent.agents.workflow import ScreeningCrew
+from recruitment_agent.agents.workflow import ScreeningCrew, _compact_scoring_context
+from recruitment_agent.providers.structured import ProviderError
 from recruitment_agent.rag.types import EvidenceChunk, RetrievalHit
 from recruitment_agent.scoring.schemas import (
     CriterionScore,
@@ -23,13 +24,15 @@ from recruitment_agent.scoring.schemas import (
 
 
 class FakeLLM:
-    def __init__(self, outputs: list[BaseModel]) -> None:
+    def __init__(self, outputs: list[BaseModel | Exception]) -> None:
         self.outputs = outputs
         self.calls = 0
 
     async def complete(self, **_: Any) -> Any:
         output = self.outputs[self.calls]
         self.calls += 1
+        if isinstance(output, Exception):
+            raise output
         return output
 
 
@@ -100,11 +103,67 @@ async def test_wrong_page_citation_is_rejected() -> None:
             )
         ]
     )
-    fake = FakeLLM([invalid, invalid])
+    fake = FakeLLM([invalid] * 4)
     outcome = await ScreeningCrew(fake, max_retries=10).score(rubric, hits)
     assert outcome.status == "incomplete"
-    assert outcome.attempts == 2
+    assert outcome.attempts == 4
+    assert fake.calls == 4
     assert outcome.scores[0].evidence_status == "unsupported_claim"
+
+
+async def test_last_automatic_attempt_can_complete_verification() -> None:
+    rubric, chunk, hits = evidence()
+    claim = score(rubric.criteria[0].id, chunk.id, "Python FastAPI services")
+    bad_claim = score(rubric.criteria[0].id, chunk.id, "unsupported experience")
+    fake = FakeLLM([bad_claim] * 3 + [claim, ReviewerOutput(approved=True)])
+    outcome = await ScreeningCrew(fake).score(rubric, hits)
+    assert outcome.status == "completed"
+    assert outcome.attempts == 4
+    assert fake.calls == 5
+    assert outcome.scores[0].evidence_status == "verified"
+
+
+async def test_verified_first_pass_stops_immediately() -> None:
+    rubric, chunk, hits = evidence()
+    claim = score(rubric.criteria[0].id, chunk.id, "Python FastAPI services")
+    fake = FakeLLM([claim, ReviewerOutput(approved=True)])
+    outcome = await ScreeningCrew(fake).score(rubric, hits)
+    assert outcome.attempts == 1
+    assert outcome.status == "completed"
+    assert fake.calls == 2
+
+
+@pytest.mark.parametrize("category", ["rate_limited", "authentication", "request_rejected"])
+async def test_provider_error_that_needs_intervention_does_not_restart(category: str) -> None:
+    rubric, _, hits = evidence()
+    fake = FakeLLM([ProviderError(category, retryable=(category == "rate_limited"))])
+    with pytest.raises(ProviderError) as caught:
+        await ScreeningCrew(fake).score(rubric, hits)
+    assert caught.value.category == category
+    assert fake.calls == 1
+
+
+async def test_temporary_provider_failure_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    rubric, chunk, hits = evidence()
+    claim = score(rubric.criteria[0].id, chunk.id, "Python FastAPI services")
+    delays = []
+
+    async def record_delay(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr("recruitment_agent.agents.workflow.asyncio.sleep", record_delay)
+    fake = FakeLLM(
+        [
+            ProviderError("unavailable", retryable=True),
+            ProviderError("invalid_output", retryable=False),
+            claim,
+            ReviewerOutput(approved=True),
+        ]
+    )
+    outcome = await ScreeningCrew(fake).score(rubric, hits)
+    assert outcome.status == "completed"
+    assert outcome.attempts == 3
+    assert delays == [1, 2]
 
 
 async def test_draft_rubric_cannot_screen() -> None:
@@ -173,3 +232,32 @@ def test_crewai_dependency_has_explicit_install_error(monkeypatch: pytest.Monkey
     monkeypatch.setattr(builtins, "__import__", blocked_import)
     with pytest.raises(RuntimeError, match="agents extra"):
         build_crewai_agents(object())
+
+
+def test_compact_scoring_context_preserves_criteria_and_deduplicates_passages() -> None:
+    base, chunk, _ = evidence()
+    first = base.criteria[0].model_copy(update={"weight": Decimal(50)})
+    second = RubricCriterion(name="Delivery", description="Builds services", weight=Decimal(50))
+    rubric = RubricDefinition(
+        job_id=base.job_id, version=1, status=RubricStatus.APPROVED, criteria=[first, second]
+    )
+    hit = RetrievalHit(chunk=chunk, retrieval_score=0.9)
+    context = _compact_scoring_context(rubric, {first.id: [hit], second.id: [hit]})
+    assert context["passages"] == {str(chunk.id): {"page": 2, "text": chunk.text}}
+    assert context["evidence_by_criterion"] == {
+        str(item.id): [str(chunk.id)] for item in rubric.criteria
+    }
+    assert context["rubric"] == {
+        "criteria": [
+            {
+                "id": str(item.id),
+                "name": item.name,
+                "description": item.description,
+                "weight": "50",
+                "required": False,
+                "anchor_set": 0,
+            }
+            for item in rubric.criteria
+        ],
+        "anchor_sets": [first.model_dump(mode="json")["anchors"]],
+    }

@@ -1,0 +1,83 @@
+.welcome {
+    --welcome-base: var(--entry-bg);
+    --welcome-panel: var(--entry-panel);
+    --welcome-text: var(--brand-paper);
+    --welcome-subtle: var(--entry-subtle);
+    --welcome-accent: var(--entry-accent);
+    --color-focus: var(--welcome-accent);
+    display: grid;
+    grid-template-rows: auto 1fr;
+    min-height: 100dvh;
+    background: var(--welcome-base);
+    color: var(--welcome-text);
+}
+.welcome-header { border-bottom: 1px solid var(--entry-rule); }
+.welcome-frame { width: min(100% - 96px, 1200px); margin-inline: auto; }
+.welcome-header .brand { min-height: 76px; padding: 0; font-size: 1.15rem; }
+.welcome-header .brand strong { font-weight: 650; }
+.welcome-header .brand-mark { background: var(--welcome-accent); color: var(--brand-navy); }
+.welcome-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    align-self: center;
+    align-items: center;
+    gap: clamp(20px, 3vw, 42px);
+    padding-block: clamp(40px, 6vw, 100px);
+}
+.welcome-illustration {
+    display: block;
+    width: 100%;
+    max-width: 560px;
+    height: auto;
+    justify-self: center;
+}
+.welcome-intro h1 {
+    max-width: none;
+    font-size: clamp(2.875rem, 5.05vw, 4.625rem);
+    font-weight: 590;
+    letter-spacing: -.04em;
+    line-height: 1.01;
+}
+.welcome-intro > p {
+    max-width: 51ch;
+    margin-top: 24px;
+    color: var(--welcome-subtle);
+    font-size: clamp(1rem, 2vw, 1.125rem);
+}
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.welcome-actions a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-height: 48px;
+    padding: 0 18px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    font-weight: 650;
+    text-decoration: none;
+}
+.welcome-actions .welcome-primary { background: var(--welcome-accent); color: var(--brand-navy); }
+.welcome-actions .welcome-primary:hover { background: #c0e7dc; }
+.welcome-actions .welcome-secondary { border-color: #657e91; color: var(--welcome-text); }
+.welcome-actions .welcome-secondary:hover { background: var(--welcome-panel); }
+.welcome-actions a:active { transform: translateY(1px); }
+
+@media (prefers-reduced-motion: no-preference) {
+    .welcome-intro[data-enter] { animation: welcome-arrive 360ms var(--ease-out) both; }
+    @keyframes welcome-arrive { from { opacity: .65; transform: translateY(8px); } }
+}
+@media (max-width: 900px) {
+    .welcome-main { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+    .welcome-illustration { width: min(100%, 440px); }
+}
+@media (max-width: 720px) {
+    .welcome-frame { width: calc(100% - 40px); }
+    .welcome-main { padding-block: 44px 28px; }
+    .welcome-header .brand { min-height: 62px; }
+}
+@media (max-width: 370px) {
+    .welcome-intro h1 { font-size: clamp(2.3rem, 10.6vw, 2.625rem); }
+    .welcome-actions { column-gap: 8px; }
+    .welcome-actions a { padding-inline: 12px; }
+}

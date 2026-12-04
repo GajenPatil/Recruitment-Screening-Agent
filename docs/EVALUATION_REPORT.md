@@ -16,7 +16,6 @@ and installed frontend npm dependencies. It runs both suites and exits unsuccess
 | Synthetic upload evaluation | 25 of 25 passed, included in the backend count |
 | MCP | Three recruitment tools exercised with an in-process fake service. The extraction server rejected two invalid requests, and a fake external peer verified the successful adapter response. |
 | Frontend Vitest | 4 passed across 3 test files |
-| Docker Compose configuration | Exit code 0. Docker reported a local config access warning. |
 
 The first expanded run had 102 passes and two failures caused by an unsupported
 keyword in the new MCP test client calls. The test calls were corrected and the
@@ -30,6 +29,4 @@ full single-command run then exited successfully.
 - A separate repository with 20 known code bugs was not created. The checked-in synthetic
   fixture manifest contains 24 intentional invalid upload inputs with expected outcomes.
   Those inputs are test cases rather than confirmed defects.
-- Docker Compose defines app deployment services. No dedicated execution sandbox was found,
-  and the Docker daemon was unavailable locally. Runtime isolation remains unverified.
 - Live AI scoring quality and live external MCP behavior were outside the executed tests.

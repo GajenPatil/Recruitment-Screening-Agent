@@ -3,7 +3,7 @@ import clsx from 'clsx';
 export function Brand({ className }) {
     return (
         <div className={clsx('brand', className)}>
-            <span className="brand-mark" aria-hidden="true">RA</span>
+            <img className="brand-mark" src={`${import.meta.env.BASE_URL}recruitai-mark.svg`} width="36" height="36" alt=""/>
             <div><strong>RecruitAI</strong></div>
         </div>
     );

@@ -174,7 +174,7 @@ class InterviewQuestionSet(BaseModel):
 class ScreeningOutcome(BaseModel):
     status: str
     scores: list[CriterionScore]
-    total_score: Decimal
+    total_score: Decimal | None
     reviewer_findings: list[ReviewFinding] = Field(default_factory=list)
     attempts: int = Field(ge=1)
 

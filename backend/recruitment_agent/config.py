@@ -32,13 +32,15 @@ class Settings(BaseSettings):
     groq_model: str = "openai/gpt-oss-20b"
     gemini_model: str = "gemini-2.5-flash"
     agent_timeout_seconds: int = Field(default=90, ge=10, le=600)
-    agent_max_retries: int = Field(default=2, ge=0, le=5)
+    agent_max_retries: int = Field(default=3, ge=0, le=5)
+    screening_parallelism: int = Field(default=2, ge=1, le=4)
     agent_max_steps: int = Field(default=6, ge=1, le=20)
     groq_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: SecretStr | None = None
     qdrant_collection: str = "candidate_evidence_v1"
+    enable_semantic_pool_search: bool = False
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     rag_chunk_words: int = Field(default=180, ge=50, le=500)

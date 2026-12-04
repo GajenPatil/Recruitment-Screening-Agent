@@ -32,21 +32,29 @@ approved rubric versions, cited resume evidence, and recruiter-owned decisions.
 | Email drafts | Prepare editable interview invitations and rejection drafts |
 | Settings and MCP | Inspect integration configuration and use the recruitment and document extraction tool contracts |
 
+## Capstone demo checks
+
+- [Evaluation suite](docs/CAPSTONE_EVALUATION.md): parse 30 synthetic resumes, check an expected synthetic ranking, repeat fallback scoring five times, and compare a matched pair after blind processing. These are offline tests; real recruiter ranking and hosted-model validation are separate.
+- [Interview handoff](docs/INTERVIEW_HANDOFF.md): run the approved question pack inside RecruitAI or download it for manual transfer.
+- [Local MCP bridge](docs/MCP.md) and [optional observability](docs/OBSERVABILITY.md): set up tool access and metadata-only monitoring without exposing credentials.
+- **Candidates → Search resume evidence** searches across the selected job or all jobs without changing scores. It defaults to keyword search. When the RAG dependencies, local models and Qdrant are ready, set ENABLE_SEMANTIC_POOL_SEARCH=true to add vector search and reranking. A failed semantic search falls back to keyword matching and is labeled as such.
+- **Candidates → Portfolio review** lists explicitly labeled HTTPS portfolio links for manual review only. The app does not fetch the links, check GitHub, or use them to rank candidates.
+
 ## Technology stack
 
 | Layer | Technology |
 |---|---|
 | Frontend | React, Vite, React Router, TanStack Query, Recharts |
 | API and authentication | FastAPI, Uvicorn, Pydantic, JWT |
-| Data | PostgreSQL, async SQLAlchemy, Alembic |
+| Data | SQLite for the local demo; PostgreSQL for production; async SQLAlchemy and Alembic |
 | Extraction | Docling, RapidOCR, Python DOCX fallback |
 | Retrieval | Sentence Transformers, Qdrant, cross-encoder reranking, lexical fallback |
 | AI | Structured Groq or Gemini output with a matcher and reviewer workflow |
-| Deployment and checks | Docker Compose, Nginx, GitHub Actions, pytest, Vitest, Ruff, mypy |
+| Automated checks | GitHub Actions, pytest, Vitest, Ruff, mypy |
 
 ## System architecture
 
-The React console calls the FastAPI REST API. PostgreSQL stores jobs, rubric
+The React console calls the FastAPI REST API. The configured database stores jobs, rubric
 versions, candidate profiles, screening runs, and decisions. Uploaded documents
 are stored separately. The screening workflow takes extracted resume blocks,
 prepares evidence for retrieval, and sends relevant passages to the configured
@@ -74,7 +82,6 @@ backend/
   migrations/          Alembic schema history
   tests/               Backend tests and synthetic upload cases
 frontend/              React application, npm lockfile, and frontend tests
-docker/                Compose, Dockerfiles, and Nginx configuration
 docs/                  Architecture, API, design, and evaluation documentation
 pyproject.toml         Python dependency groups and tool configuration
 requirements.txt      pip entry point for local setup
@@ -91,7 +98,6 @@ From the repository root:
 ```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 npm.cmd --prefix frontend ci
 ```
 
@@ -111,15 +117,42 @@ MCP, and development extras. Dependency versions are managed in
 | `CORS_ORIGINS` | Allowed browser origins |
 | `VITE_API_URL` | Public API base URL in `frontend/.env.local` |
 
-Keep credentials in the private root `.env`. The [example configuration](.env.example)
-lists the remaining settings.
+Keep credentials in the private root `.env`. If the file already exists, keep
+your current settings. For a new SQLite demo, create it with:
+
+```dotenv
+APP_ENV=development
+APP_SECRET_KEY=replace-with-a-private-secret-at-least-32-characters
+DATABASE_URL=sqlite+aiosqlite:///./recruitment_dev.db
+CORS_ORIGINS=["http://localhost:5173"]
+LLM_PROVIDER=gemini
+GEMINI_MODEL=gemini-3.1-flash-lite
+GEMINI_API_KEY=your-gemini-api-key
+```
 
 ## Run the project
 
-In the first terminal, from the root:
+For a **new database only**, initialize SQLite from the repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
+@'
+import asyncio
+from recruitment_agent.app import app
+from recruitment_agent.db import Base
+
+async def initialize():
+    async with app.state.engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    await app.state.engine.dispose()
+
+asyncio.run(initialize())
+'@ | .\.venv\Scripts\python.exe -
+```
+
+For PostgreSQL instead, run `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head`.
+Then start FastAPI from the repository root:
+
+```powershell
 .\.venv\Scripts\python.exe -m uvicorn recruitment_agent.app:app --app-dir backend --reload
 ```
 
@@ -132,12 +165,6 @@ npm.cmd --prefix frontend run dev
 Open `http://localhost:5173`. Swagger UI is at `http://localhost:8000/docs`, and
 the schema is at `http://localhost:8000/openapi.json`. See [API routes](docs/API.md)
 and the [MCP guide](docs/MCP.md) for integration details.
-
-For container deployment, configure `.env` and run:
-
-```powershell
-docker compose --project-directory . -f docker/compose.yml up --build
-```
 
 ## Mentor demonstration
 
@@ -158,7 +185,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run-tests.ps1
 | Backend suite | 104 passed with 74.02% coverage |
 | Synthetic upload evaluation | 25 passed, included in the backend count |
 | Frontend suite | 4 passed across 3 test files |
-| Docker Compose configuration | Passed configuration validation |
 
 See the [test cases](docs/TEST_CASES.md) and [evaluation report](docs/EVALUATION_REPORT.md)
 for the expected outputs and actual results.
@@ -166,7 +192,7 @@ for the expected outputs and actual results.
 ## Limitations
 
 - Automated provider checks use test doubles. Live scoring accuracy and production retrieval quality remain unverified.
-- The evaluation run checked Compose configuration. Runtime container isolation and live external MCP behavior remain unverified.
+- Live external MCP behavior remains unverified.
 - Screening uses in-process background work. Production deployments that require durable retries need a persistent job queue.
 
 ## Technical documentation

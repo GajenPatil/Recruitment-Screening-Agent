@@ -3,12 +3,13 @@ import json
 import math
 import re
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from recruitment_agent.agents.workflow import ScreeningCrew
@@ -32,7 +33,7 @@ from recruitment_agent.models import (
     UploadBatchStatus,
     UserRole,
 )
-from recruitment_agent.providers.structured import build_structured_llm
+from recruitment_agent.providers.structured import ProviderError, build_structured_llm
 from recruitment_agent.rag.chunking import chunk_blocks
 from recruitment_agent.rag.embedding import SentenceTransformerEmbedder
 from recruitment_agent.rag.rerank import CrossEncoderReranker
@@ -40,6 +41,7 @@ from recruitment_agent.rag.service import RetrievalService
 from recruitment_agent.rag.store import QdrantVectorStore
 from recruitment_agent.rag.types import EvidenceChunk, RetrievalHit
 from recruitment_agent.scoring.blind import blind_resume_blocks
+from recruitment_agent.scoring.job_rubric import baseline_criteria
 from recruitment_agent.scoring.schemas import (
     CriterionScore,
     EvidenceCitation,
@@ -69,13 +71,14 @@ class RunResponse(BaseModel):
     rubric_id: uuid.UUID
     status: ScreeningRunStatus
     candidate_count: int
+    processed_count: int = 0
     retrieval_mode: str
 
 
 class RankedCandidate(BaseModel):
     rank: int
     candidate_id: uuid.UUID
-    total_score: Decimal
+    total_score: Decimal | None
     status: CandidateScreeningStatus
     criterion_scores: list[dict[str, object]]
     reviewer_findings: list[dict[str, object]]
@@ -99,6 +102,21 @@ class ScoreOverrideInput(BaseModel):
 
 
 class ShortlistCandidate(RankedCandidate):
+    decision: HiringDecision | None = None
+
+
+class ShortlistGap(BaseModel):
+    name: str
+    required: bool
+    reason: Literal["missing", "limited"]
+
+
+class ShortlistRosterRow(BaseModel):
+    candidate_id: uuid.UUID
+    name: str
+    status: CandidateScreeningStatus | None
+    recommended: bool = False
+    gaps: list[ShortlistGap] = Field(default_factory=list)
     decision: HiringDecision | None = None
 
 
@@ -194,6 +212,7 @@ async def _queue_run(
         rubric_id=rubric.id,
         created_by=user_id,
         status=ScreeningRunStatus.CREATED,
+        created_at=datetime.now(UTC),
     )
     session.add(run)
     await session.flush()
@@ -220,7 +239,12 @@ async def queue_batch_screening(
 
 
 async def _queue_auto_run(
-    session: AsyncSession, job: Job, user_id: uuid.UUID, candidate_ids: list[uuid.UUID]
+    session: AsyncSession,
+    job: Job,
+    user_id: uuid.UUID,
+    candidate_ids: list[uuid.UUID],
+    *,
+    upgrade_legacy: bool = False,
 ) -> ScreeningRun:
     rubric = await session.scalar(
         select(RubricVersion)
@@ -228,59 +252,25 @@ async def _queue_auto_run(
         .order_by(RubricVersion.version.desc())
         .limit(1)
     )
-    # Replace the original one-line automatic rubric with the professional baseline on
-    # the next screening run. Recruiter-created and approved rubrics remain untouched.
+    # Upgrade only on a full rescore. A partial retry must keep the old rubric so
+    # verified results from the previous run remain comparable and visible.
     legacy_automatic = (
         rubric is not None
         and rubric.approved_by is None
-        and len(rubric.criteria_json) == 1
-        and rubric.criteria_json[0].get("name") == "Job requirements"
+        and tuple(item.get("name") for item in rubric.criteria_json)
+        in {
+            ("Job requirements",),
+            (
+                "Required skills", "Relevant experience", "Role alignment",
+                "Delivery and impact", "Qualifications and growth",
+            ),
+        }
     )
-    if rubric is None or legacy_automatic:
+    if rubric is None or (upgrade_legacy and legacy_automatic):
         version = await session.scalar(
             select(func.max(RubricVersion.version)).where(RubricVersion.job_id == job.id)
         )
-        requirements = _job_requirements(job.description)
-        context = job.description.strip()[:700]
-        criteria = [
-            RubricCriterion(
-                name="Required skills",
-                description=f"Required capabilities for {job.title}: {requirements}"[:1000],
-                weight=Decimal(40),
-            ),
-            RubricCriterion(
-                name="Relevant experience",
-                description=(
-                    f"Depth and recency of professional experience relevant to {job.title}. "
-                    f"Job context: {context}"
-                )[:1000],
-                weight=Decimal(25),
-            ),
-            RubricCriterion(
-                name="Role alignment",
-                description=(
-                    f"Evidence of performing responsibilities and solving problems expected "
-                    f"in this {job.title} role. Job context: {context}"
-                )[:1000],
-                weight=Decimal(15),
-            ),
-            RubricCriterion(
-                name="Delivery and impact",
-                description=(
-                    "Evidence of ownership, completed projects, measurable outcomes, quality, "
-                    "collaboration, and improvements delivered."
-                ),
-                weight=Decimal(10),
-            ),
-            RubricCriterion(
-                name="Qualifications and growth",
-                description=(
-                    f"Relevant education, certifications, domain knowledge, continuous learning, "
-                    f"and ability to grow in the {job.title} role."
-                ),
-                weight=Decimal(10),
-            ),
-        ]
+        criteria = baseline_criteria(job.title, job.description)
         # A system-created baseline is available immediately, with no human approver recorded.
         rubric = RubricVersion(
             job_id=job.id,
@@ -300,13 +290,34 @@ async def screen_unscored(
     request: Request,
     background_tasks: BackgroundTasks,
     rescore: bool = False,
+    retry_unverified: bool = False,
     user: CurrentUser = Depends(recruiter),
 ) -> RunResponse | None:
+    if rescore and retry_unverified:
+        raise HTTPException(status_code=422, detail="Choose a single screening mode")
     async with request.app.state.session_factory() as session:
         job = await session.scalar(select(Job).where(Job.id == job_id).with_for_update())
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found")
 
+        latest_approved = (
+            select(RubricVersion.id)
+            .where(RubricVersion.job_id == job_id, RubricVersion.status == "approved")
+            .order_by(RubricVersion.version.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        covered_by_score = (
+            False
+            if rescore
+            else and_(
+                CandidateScreening.status == CandidateScreeningStatus.COMPLETED,
+                CandidateScreening.total_score.is_not(None),
+                ScreeningRun.rubric_id == latest_approved,
+            )
+            if retry_unverified
+            else CandidateScreening.total_score.is_not(None)
+        )
         already_covered = (
             select(CandidateScreening.candidate_id)
             .join(ScreeningRun, ScreeningRun.id == CandidateScreening.run_id)
@@ -314,7 +325,7 @@ async def screen_unscored(
                 CandidateScreening.candidate_id == Candidate.id,
                 ScreeningRun.job_id == job_id,
                 or_(
-                    CandidateScreening.total_score.is_not(None) if not rescore else False,
+                    covered_by_score,
                     ScreeningRun.status.in_(
                         [ScreeningRunStatus.CREATED, ScreeningRunStatus.PROCESSING]
                     ),
@@ -343,7 +354,7 @@ async def screen_unscored(
         )
         if not candidate_ids:
             return None
-        run = await _queue_auto_run(session, job, user.id, candidate_ids)
+        run = await _queue_auto_run(session, job, user.id, candidate_ids, upgrade_legacy=rescore)
         await session.commit()
         background_tasks.add_task(_execute_run, request.app, run.id)
         return RunResponse(
@@ -369,13 +380,17 @@ async def list_runs(
         runs = (await session.scalars(statement)).all()
         responses: list[RunResponse] = []
         for run in runs:
-            count = len(
-                (
-                    await session.scalars(
-                        select(CandidateScreening.id).where(CandidateScreening.run_id == run.id)
-                    )
-                ).all()
+            counts = await session.execute(
+                select(
+                    func.count(),
+                    func.count().filter(
+                        CandidateScreening.status.not_in(
+                            [CandidateScreeningStatus.PENDING, CandidateScreeningStatus.PROCESSING]
+                        )
+                    ),
+                ).where(CandidateScreening.run_id == run.id)
             )
+            count, processed_count = counts.one()
             responses.append(
                 RunResponse(
                     id=run.id,
@@ -383,10 +398,90 @@ async def list_runs(
                     rubric_id=run.rubric_id,
                     status=run.status,
                     candidate_count=count,
+                    processed_count=processed_count,
                     retrieval_mode=run.retrieval_mode,
                 )
             )
         return responses
+
+
+@router.delete("/screening-runs/{run_id}")
+async def delete_run(
+    run_id: uuid.UUID, request: Request, user: CurrentUser = Depends(recruiter)
+) -> dict[str, uuid.UUID]:
+    async with request.app.state.session_factory() as session:
+        run = await session.get(ScreeningRun, run_id, with_for_update=True)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Screening run not found")
+        if run.status in (ScreeningRunStatus.CREATED, ScreeningRunStatus.PROCESSING):
+            raise HTTPException(
+                status_code=409, detail="Wait for screening to finish before deleting."
+            )
+        evaluated = (
+            CandidateScreeningStatus.COMPLETED,
+            CandidateScreeningStatus.NEEDS_HUMAN_REVIEW,
+        )
+        affected = select(CandidateScreening.candidate_id).where(
+            CandidateScreening.run_id == run_id,
+            CandidateScreening.status.in_(evaluated),
+        )
+        remaining = (
+            select(CandidateScreening.candidate_id)
+            .join(ScreeningRun, ScreeningRun.id == CandidateScreening.run_id)
+            .where(
+                ScreeningRun.id != run_id,
+                ScreeningRun.job_id == run.job_id,
+                ScreeningRun.status.in_(_FINISHED_RANKABLE),
+            )
+        )
+        remaining_rubric = await session.scalar(
+            select(ScreeningRun.rubric_id)
+            .where(
+                ScreeningRun.id != run_id,
+                ScreeningRun.job_id == run.job_id,
+                ScreeningRun.status.in_(_FINISHED_RANKABLE),
+            )
+            .order_by(ScreeningRun.created_at.desc(), ScreeningRun.id.desc())
+            .limit(1)
+        )
+        remaining_verified = remaining.where(
+            ScreeningRun.rubric_id == remaining_rubric,
+            CandidateScreening.status == CandidateScreeningStatus.COMPLETED,
+            CandidateScreening.total_score.is_not(None),
+        )
+        remaining_evaluated = remaining.where(CandidateScreening.status.in_(evaluated))
+        # Clear only affected shortlist/hold decisions that lost their evaluation.
+        # Keep the candidate, resume, final hiring decisions, and interview history.
+        await session.execute(
+            delete(CandidateDisposition).where(
+                CandidateDisposition.job_id == run.job_id,
+                CandidateDisposition.candidate_id.in_(affected),
+                or_(
+                    and_(
+                        CandidateDisposition.decision == HiringDecision.SHORTLISTED,
+                        CandidateDisposition.candidate_id.not_in(remaining_verified),
+                    ),
+                    and_(
+                        CandidateDisposition.decision == HiringDecision.HOLD,
+                        CandidateDisposition.candidate_id.not_in(remaining_evaluated),
+                    ),
+                ),
+            )
+        )
+        await session.execute(delete(CandidateScreening).where(CandidateScreening.run_id == run_id))
+        session.add(
+            AuditEvent(
+                actor_id=user.id,
+                action="screening_run_deleted",
+                resource_type="screening_run",
+                resource_id=str(run_id),
+                request_id=request.headers.get("X-Request-ID", str(uuid.uuid4()))[:64],
+                detail_json=json.dumps({"job_id": str(run.job_id)}),
+            )
+        )
+        await session.delete(run)
+        await session.commit()
+    return {"id": run_id}
 
 
 def _blind_chunks(candidate: Candidate, document: ResumeDocument) -> list[EvidenceChunk]:
@@ -404,9 +499,16 @@ def _lexical_evidence(
     criteria: list[RubricCriterion],
     *,
     job_description: str | None = None,
+    include_resume_context: bool = False,
 ) -> dict[uuid.UUID, list[RetrievalHit]]:
     chunks = _blind_chunks(candidate, document)
     indexed = [(chunk, _matching_terms(chunk.text)) for chunk in chunks]
+    # For short resumes give the matcher the full redacted context. For longer documents
+    # keep lexical hits and add a bounded sample across the document, not other candidates.
+    context = chunks
+    if len(chunks) > 24 or sum(len(chunk.text) for chunk in chunks) > 12_000:
+        context = [chunks[(len(chunks) - 1) * index // 7] for index in range(8)] if chunks else []
+        context = list({chunk.id: chunk for chunk in context}.values())
     evidence: dict[uuid.UUID, list[RetrievalHit]] = {}
     for criterion in criteria:
         query_tokens = _matching_terms(
@@ -421,9 +523,15 @@ def _lexical_evidence(
             ((chunk, terms) for chunk, terms in matches if terms),
             key=lambda item: (-len(item[1]), item[0].chunk_index),
         )
-        evidence[criterion.id] = [
-            RetrievalHit(chunk=chunk, retrieval_score=coverage) for chunk, _ in ranked[:5]
-        ]
+        hits = [RetrievalHit(chunk=chunk, retrieval_score=coverage) for chunk, _ in ranked[:5]]
+        if include_resume_context:
+            matched_ids = {hit.chunk.id for hit in hits}
+            hits.extend(
+                RetrievalHit(chunk=chunk, retrieval_score=0.0)
+                for chunk in context
+                if chunk.id not in matched_ids
+            )
+        evidence[criterion.id] = hits
     return evidence
 
 
@@ -503,14 +611,18 @@ async def _criterion_evidence(
     candidate: Candidate,
     document: ResumeDocument,
     criteria: list[RubricCriterion],
+    *,
+    include_resume_context: bool = False,
 ) -> tuple[dict[uuid.UUID, list[RetrievalHit]], str]:
-    chunks = _blind_chunks(candidate, document)
     if (
         app.state.settings.app_env in {"development", "test"}
         and getattr(app.state, "retrieval_service", None) is None
     ):
-        return _lexical_evidence(candidate, document, criteria), "lexical_fallback"
+        return _lexical_evidence(
+            candidate, document, criteria, include_resume_context=include_resume_context
+        ), "lexical_fallback"
     try:
+        chunks = _blind_chunks(candidate, document)
         service = _retrieval_service(app)
         await asyncio.to_thread(service.index, chunks)
         allowed = {chunk.id: chunk.text for chunk in chunks}
@@ -528,9 +640,17 @@ async def _criterion_evidence(
             evidence[criterion.id] = [
                 hit for hit in hits if allowed.get(hit.chunk.id) == hit.chunk.text
             ]
+        if include_resume_context and any(not hits for hits in evidence.values()):
+            lexical = _lexical_evidence(candidate, document, criteria, include_resume_context=True)
+            return {
+                criterion_id: hits or lexical[criterion_id]
+                for criterion_id, hits in evidence.items()
+            }, "mixed_fallback"
         return evidence, "vector_reranked"
     except Exception:
-        return _lexical_evidence(candidate, document, criteria), "lexical_fallback"
+        return _lexical_evidence(
+            candidate, document, criteria, include_resume_context=include_resume_context
+        ), "lexical_fallback"
 
 
 def _local_screening_outcome(
@@ -739,6 +859,90 @@ def _complete_interview_pack(
     return completed
 
 
+def _fallback_screening(
+    candidate: Candidate,
+    document: ResumeDocument,
+    rubric: RubricDefinition,
+    evidence: dict[uuid.UUID, list[RetrievalHit]],
+    retrieval_mode: str,
+) -> ScreeningOutcome:
+    # Context-only passages must not earn deterministic points.
+    local_evidence = (
+        {
+            criterion_id: [hit for hit in hits if hit.retrieval_score > 0]
+            for criterion_id, hits in evidence.items()
+        }
+        if retrieval_mode == "lexical_fallback"
+        else _lexical_evidence(candidate, document, rubric.criteria)
+    )
+    return _local_screening_outcome(rubric, local_evidence)
+
+
+async def _score_candidate(
+    app: Any,
+    slots: asyncio.Semaphore,
+    crew: ScreeningCrew | None,
+    rubric: RubricDefinition,
+    screening: CandidateScreening,
+    candidate: Candidate,
+    document: ResumeDocument,
+    evidence: dict[uuid.UUID, list[RetrievalHit]],
+    retrieval_mode: str,
+    job_description: str,
+) -> tuple[CandidateScreening, ScreeningOutcome | None]:
+    # Only model calls run concurrently. Keep retrieval and SQLite writes serialized.
+    try:
+        try:
+            if crew is None:
+                raise RuntimeError("AI provider is unavailable")
+            async with slots:
+                outcome = await crew.score(rubric, evidence, job_description=job_description)
+        except ProviderError as error:
+            if error.category != "rate_limited":
+                outcome = _fallback_screening(
+                    candidate, document, rubric, evidence, retrieval_mode
+                )
+            else:
+                outcome = ScreeningOutcome(
+                    status="incomplete",
+                    scores=[],
+                    total_score=None,
+                    reviewer_findings=[
+                        ReviewFinding(
+                            code="provider_rate_limited",
+                            message="No AI score: the provider reached its request limit.",
+                        )
+                    ],
+                    attempts=1,
+                )
+        except Exception:
+            outcome = _fallback_screening(candidate, document, rubric, evidence, retrieval_mode)
+        settings = app.state.settings
+        model_name = (
+            settings.groq_model if settings.llm_provider == "groq" else settings.gemini_model
+        )
+        outcome.reviewer_findings.append(
+            ReviewFinding(
+                code="run_metadata",
+                message=json.dumps(
+                    {
+                        "rubric_version": rubric.version,
+                        "screening_mode": "blind",
+                        "provider": settings.llm_provider,
+                        "model": model_name,
+                        "prompt_version": "screening-v4",
+                        "retrieval_mode": retrieval_mode,
+                        "verification_status": outcome.status,
+                    },
+                    sort_keys=True,
+                ),
+            )
+        )
+        return screening, outcome
+    except Exception:
+        return screening, None
+
+
 async def _execute_run(app: Any, run_id: uuid.UUID) -> None:
     """Retrieve supporting passages for each criterion, score candidates, and save results."""
     async with app.state.session_factory() as session:
@@ -757,12 +961,8 @@ async def _execute_run(app: Any, run_id: uuid.UUID) -> None:
             status=RubricStatus(rubric_record.status),
             criteria=[RubricCriterion.model_validate(item) for item in rubric_record.criteria_json],
         )
-        baseline_description = None
-        if rubric_record.approved_by is None and len(rubric.criteria) == 1:
-            if rubric.criteria[0].name == "Job requirements":
-                job = await session.get(Job, run.job_id)
-                if job is not None:
-                    baseline_description = job.description
+        job = await session.get(Job, run.job_id)
+        job_description = job.description if job is not None else ""
         try:
             crew = _screening_crew(app)
         except Exception:
@@ -777,74 +977,62 @@ async def _execute_run(app: Any, run_id: uuid.UUID) -> None:
         run.status = ScreeningRunStatus.PROCESSING
         await session.commit()
         failures = 0
-        for screening in screenings:
-            screening.status = CandidateScreeningStatus.PROCESSING
-            await session.commit()
-            try:
-                row = (
-                    await session.execute(
-                        select(Candidate, ResumeDocument)
-                        .join(ResumeDocument, Candidate.document_id == ResumeDocument.id)
-                        .where(Candidate.id == screening.candidate_id)
-                    )
-                ).one()
-                candidate, document = row
-                evidence, retrieval_mode = await _criterion_evidence(
-                    app, candidate, document, rubric.criteria
-                )
-                if run.retrieval_mode == "pending":
-                    run.retrieval_mode = retrieval_mode
-                elif run.retrieval_mode != retrieval_mode:
-                    run.retrieval_mode = "mixed_fallback"
+        parallelism = app.state.settings.screening_parallelism
+        slots = getattr(app.state, "screening_provider_slots", None)
+        if slots is None:
+            slots = app.state.screening_provider_slots = asyncio.Semaphore(parallelism)
+        for offset in range(0, len(screenings), parallelism):
+            prepared = []
+            for screening in screenings[offset : offset + parallelism]:
                 try:
-                    if crew is None:
-                        raise RuntimeError("AI provider is unavailable")
-                    outcome = await crew.score(rubric, evidence)
+                    row = (
+                        await session.execute(
+                            select(Candidate, ResumeDocument)
+                            .join(ResumeDocument, Candidate.document_id == ResumeDocument.id)
+                            .where(Candidate.id == screening.candidate_id)
+                        )
+                    ).one()
+                    candidate, document = row
+                    evidence, retrieval_mode = await _criterion_evidence(
+                        app, candidate, document, rubric.criteria, include_resume_context=True
+                    )
+                    if run.retrieval_mode == "pending":
+                        run.retrieval_mode = retrieval_mode
+                    elif run.retrieval_mode != retrieval_mode:
+                        run.retrieval_mode = "mixed_fallback"
+                    screening.status = CandidateScreeningStatus.PROCESSING
+                    prepared.append((screening, candidate, document, evidence, retrieval_mode))
                 except Exception:
-                    # Keep a consistent automatic result when the scoring provider is unavailable.
-                    local_evidence = _lexical_evidence(
-                        candidate, document, rubric.criteria, job_description=baseline_description
-                    )
-                    outcome = _local_screening_outcome(rubric, local_evidence)
-                settings = app.state.settings
-                model_name = (
-                    settings.groq_model
-                    if settings.llm_provider == "groq"
-                    else settings.gemini_model
-                )
-                outcome.reviewer_findings.append(
-                    ReviewFinding(
-                        code="run_metadata",
-                        message=json.dumps(
-                            {
-                                "rubric_version": rubric.version,
-                                "screening_mode": "blind",
-                                "provider": settings.llm_provider,
-                                "model": model_name,
-                                "prompt_version": "screening-v2",
-                                "retrieval_mode": retrieval_mode,
-                                "verification_status": outcome.status,
-                            },
-                            sort_keys=True,
-                        ),
-                    )
-                )
-                screening.total_score = outcome.total_score
-                screening.criterion_scores_json = [
-                    item.model_dump(mode="json") for item in outcome.scores
-                ]
-                screening.reviewer_findings_json = [
-                    item.model_dump(mode="json") for item in outcome.reviewer_findings
-                ]
-                screening.status = (
-                    CandidateScreeningStatus.COMPLETED
-                    if outcome.status == "completed"
-                    else CandidateScreeningStatus.NEEDS_HUMAN_REVIEW
-                )
-            except Exception:
-                failures += 1
-                screening.status = CandidateScreeningStatus.FAILED
+                    failures += 1
+                    screening.status = CandidateScreeningStatus.FAILED
             await session.commit()
+            async with asyncio.TaskGroup() as group:
+                tasks = [
+                    group.create_task(
+                        _score_candidate(app, slots, crew, rubric, *args, job_description)
+                    )
+                    for args in prepared
+                ]
+                for task in asyncio.as_completed(tasks):
+                    screening, outcome = await task
+                    if outcome is None:
+                        failures += 1
+                        screening.status = CandidateScreeningStatus.FAILED
+                        await session.commit()
+                        continue
+                    screening.total_score = outcome.total_score
+                    screening.criterion_scores_json = [
+                        item.model_dump(mode="json") for item in outcome.scores
+                    ]
+                    screening.reviewer_findings_json = [
+                        item.model_dump(mode="json") for item in outcome.reviewer_findings
+                    ]
+                    screening.status = (
+                        CandidateScreeningStatus.COMPLETED
+                        if outcome.status == "completed"
+                        else CandidateScreeningStatus.NEEDS_HUMAN_REVIEW
+                    )
+                    await session.commit()
         run.status = (
             ScreeningRunStatus.FAILED
             if failures == len(screenings)
@@ -889,6 +1077,7 @@ async def generate_interview_questions(
                 .where(
                     ScreeningRun.job_id == job_id,
                     CandidateScreening.candidate_id == candidate_id,
+                    CandidateScreening.status == CandidateScreeningStatus.COMPLETED,
                     CandidateScreening.total_score.is_not(None),
                 )
                 .order_by(ScreeningRun.created_at.desc())
@@ -989,6 +1178,13 @@ def rank_screenings(screenings: list[CandidateScreening]) -> list[CandidateScree
     )
 
 
+def _quota_limited(item: CandidateScreening) -> bool:
+    return item.status != CandidateScreeningStatus.COMPLETED and any(
+        finding.get("code") == "provider_rate_limited"
+        for finding in item.reviewer_findings_json
+    )
+
+
 def _ranked(
     items: list[CandidateScreening],
     limit: int = 100,
@@ -996,6 +1192,7 @@ def _ranked(
     run: ScreeningRun | None = None,
     rubric: RubricVersion | None = None,
     include_incomplete: bool = False,
+    source_runs: dict[uuid.UUID, ScreeningRun] | None = None,
 ) -> list[RankedCandidate]:
     completed = rank_screenings(items)
     ordered = completed
@@ -1003,35 +1200,48 @@ def _ranked(
         ordered = [
             *completed,
             *sorted(
-                (item for item in items if item not in completed and item.total_score is not None),
+                (
+                    item for item in items
+                    if item not in completed
+                    and (item.total_score is not None or _quota_limited(item))
+                ),
                 key=lambda item: str(item.candidate_id),
             ),
         ]
+    rubric_definition = (
+        RubricDefinition(
+            id=rubric.id,
+            job_id=rubric.job_id,
+            version=rubric.version,
+            status=RubricStatus(rubric.status),
+            criteria=[RubricCriterion.model_validate(entry) for entry in rubric.criteria_json],
+        )
+        if rubric
+        else None
+    )
     return [
         RankedCandidate(
             rank=index if item.status == CandidateScreeningStatus.COMPLETED else 0,
             candidate_id=item.candidate_id,
-            total_score=item.total_score,
+            total_score=None if _quota_limited(item) else item.total_score,
             status=item.status,
-            criterion_scores=item.criterion_scores_json,
+            criterion_scores=[] if _quota_limited(item) else item.criterion_scores_json,
             reviewer_findings=item.reviewer_findings_json,
             rubric_id=run.rubric_id if run else None,
             rubric_version=rubric.version if rubric else None,
-            retrieval_mode=run.retrieval_mode if run else "unknown",
+            retrieval_mode=(
+                source_runs[item.run_id].retrieval_mode
+                if source_runs is not None
+                else run.retrieval_mode
+                if run
+                else "unknown"
+            ),
             evidence_coverage=(
                 evidence_coverage(
-                    RubricDefinition(
-                        id=rubric.id,
-                        job_id=rubric.job_id,
-                        version=rubric.version,
-                        status=RubricStatus(rubric.status),
-                        criteria=[
-                            RubricCriterion.model_validate(entry) for entry in rubric.criteria_json
-                        ],
-                    ),
+                    rubric_definition,
                     [CriterionScore.model_validate(entry) for entry in item.criterion_scores_json],
                 )
-                if rubric
+                if rubric_definition
                 else Decimal(0)
             ),
             provisional=item.status != CandidateScreeningStatus.COMPLETED,
@@ -1051,14 +1261,14 @@ def _ranked(
             ),
         )
         for index, item in enumerate(ordered[:limit], start=1)
-        if item.total_score is not None
+        if item.total_score is not None or (include_incomplete and _quota_limited(item))
     ]
 
 
-@router.get("/screening-runs/{run_id}/results", response_model=list[RankedCandidate])
+@router.get("/screening-runs/{run_id}/results", response_model=list[ShortlistCandidate])
 async def results(
     run_id: uuid.UUID, request: Request, _: CurrentUser = Depends(recruiter)
-) -> list[RankedCandidate]:
+) -> list[ShortlistCandidate]:
     async with request.app.state.session_factory() as session:
         run = await session.get(ScreeningRun, run_id)
         if run is None:
@@ -1071,15 +1281,155 @@ async def results(
                 )
             ).all()
         )
-    return _ranked(items, run=run, rubric=rubric, include_incomplete=True)
+        dispositions = await session.execute(
+            select(CandidateDisposition.candidate_id, CandidateDisposition.decision).where(
+                CandidateDisposition.job_id == run.job_id
+            )
+        )
+        decisions = {candidate_id: decision for candidate_id, decision in dispositions}
+    return [
+        ShortlistCandidate(**row.model_dump(), decision=decisions.get(row.candidate_id))
+        for row in _ranked(items, run=run, rubric=rubric, include_incomplete=True)
+    ]
 
 
-def _latest_scored(items: list[CandidateScreening]) -> list[CandidateScreening]:
-    latest: dict[uuid.UUID, CandidateScreening] = {}
-    for item in items:
-        if item.total_score is not None:
-            latest.setdefault(item.candidate_id, item)
-    return list(latest.values())
+_FINISHED_RANKABLE = (ScreeningRunStatus.COMPLETED, ScreeningRunStatus.PARTIAL)
+
+
+async def _verified_for_latest_rubric(
+    session: AsyncSession, job_id: uuid.UUID, candidate_ids: list[uuid.UUID] | None = None
+) -> tuple[
+    ScreeningRun | None,
+    list[CandidateScreening],
+    dict[uuid.UUID, ScreeningRun],
+]:
+    ordering = (ScreeningRun.created_at.desc(), ScreeningRun.id.desc())
+    latest_run = await session.scalar(
+        select(ScreeningRun)
+        .where(ScreeningRun.job_id == job_id, ScreeningRun.status.in_(_FINISHED_RANKABLE))
+        .order_by(*ordering)
+        .limit(1)
+    )
+    if latest_run is None:
+        return None, [], {}
+    query = (
+        select(
+            CandidateScreening.id.label("score_id"),
+            func.row_number()
+            .over(partition_by=CandidateScreening.candidate_id, order_by=ordering)
+            .label("latest_verified"),
+        )
+        .join(ScreeningRun, ScreeningRun.id == CandidateScreening.run_id)
+        .where(
+            ScreeningRun.job_id == job_id,
+            ScreeningRun.rubric_id == latest_run.rubric_id,
+            ScreeningRun.status.in_(_FINISHED_RANKABLE),
+            CandidateScreening.status == CandidateScreeningStatus.COMPLETED,
+            CandidateScreening.total_score.is_not(None),
+        )
+    )
+    if candidate_ids is not None:
+        query = query.where(CandidateScreening.candidate_id.in_(candidate_ids))
+    latest = query.subquery()
+    rows = await session.execute(
+        select(CandidateScreening, ScreeningRun)
+        .join(ScreeningRun, ScreeningRun.id == CandidateScreening.run_id)
+        .join(latest, latest.c.score_id == CandidateScreening.id)
+        .where(latest.c.latest_verified == 1)
+    )
+    scores: list[CandidateScreening] = []
+    runs: dict[uuid.UUID, ScreeningRun] = {}
+    for score, source in rows.all():
+        scores.append(score)
+        runs[source.id] = source
+    return latest_run, scores, runs
+
+
+@router.get("/jobs/{job_id}/shortlist-roster", response_model=list[ShortlistRosterRow])
+async def shortlist_roster(
+    job_id: uuid.UUID, request: Request, _: CurrentUser = Depends(recruiter)
+) -> list[ShortlistRosterRow]:
+    async with request.app.state.session_factory() as session:
+        run, scores, _ = await _verified_for_latest_rubric(session, job_id)
+        rubric = await session.get(RubricVersion, run.rubric_id) if run else None
+        roster = (
+            await session.execute(
+                select(Candidate.id, Candidate.profile_json, CandidateDisposition.decision)
+                .join(ResumeDocument, ResumeDocument.id == Candidate.document_id)
+                .join(UploadBatch, UploadBatch.id == ResumeDocument.batch_id)
+                .outerjoin(
+                    CandidateDisposition,
+                    and_(
+                        CandidateDisposition.candidate_id == Candidate.id,
+                        CandidateDisposition.job_id == job_id,
+                    ),
+                )
+                .where(UploadBatch.job_id == job_id)
+            )
+        ).all()
+        latest = (
+            select(
+                CandidateScreening.candidate_id,
+                CandidateScreening.status,
+                func.row_number()
+                .over(
+                    partition_by=CandidateScreening.candidate_id,
+                    order_by=(ScreeningRun.created_at.desc(), ScreeningRun.id.desc()),
+                )
+                .label("most_recent"),
+            )
+            .join(ScreeningRun, ScreeningRun.id == CandidateScreening.run_id)
+            .where(ScreeningRun.job_id == job_id)
+            .subquery()
+        )
+        progress = dict(
+            (
+                await session.execute(
+                    select(latest.c.candidate_id, latest.c.status).where(latest.c.most_recent == 1)
+                )
+            ).all()
+        )
+    verified = {score.candidate_id: score for score in scores}
+    criteria = {str(item["id"]): item for item in rubric.criteria_json} if rubric else {}
+    results = []
+    for candidate_id, profile, decision in roster:
+        score = verified.get(candidate_id)
+        gaps = []
+        if score is not None:
+            for item in score.criterion_scores_json:
+                criterion = criteria.get(str(item.get("criterion_id")))
+                if criterion is None:
+                    continue
+                missing = bool(item.get("missing_evidence"))
+                if missing or Decimal(str(item["score"])) < 40:
+                    gaps.append(
+                        ShortlistGap(
+                            name=str(criterion["name"]),
+                            required=bool(criterion.get("required")),
+                            reason="missing" if missing else "limited",
+                        )
+                    )
+        status = (
+            CandidateScreeningStatus.COMPLETED if score is not None else progress.get(candidate_id)
+        )
+        if score is None and status == CandidateScreeningStatus.COMPLETED:
+            # An older, incompatible rubric is not a verified result for this list.
+            status = CandidateScreeningStatus.NEEDS_HUMAN_REVIEW
+        results.append(
+            ShortlistRosterRow(
+                candidate_id=candidate_id,
+                name=str(profile.get("name") or "Unnamed candidate").replace("_", " "),
+                status=status,
+                recommended=score is not None
+                and score.total_score >= 75
+                and not any(gap.required for gap in gaps),
+                gaps=gaps,
+                decision=decision,
+            )
+        )
+    return sorted(
+        results, key=lambda row: (not row.recommended, row.name.casefold(), str(row.candidate_id))
+    )
 
 
 @router.get("/jobs/{job_id}/shortlist", response_model=list[ShortlistCandidate])
@@ -1091,25 +1441,7 @@ async def shortlist(
     _: CurrentUser = Depends(recruiter),
 ) -> list[ShortlistCandidate]:
     async with request.app.state.session_factory() as session:
-        run = await session.scalar(
-            select(ScreeningRun)
-            .where(
-                ScreeningRun.job_id == job_id, ScreeningRun.status == ScreeningRunStatus.COMPLETED
-            )
-            .order_by(ScreeningRun.created_at.desc(), ScreeningRun.id.desc())
-            .limit(1)
-        )
-        items = (
-            []
-            if run is None
-            else list(
-                (
-                    await session.scalars(
-                        select(CandidateScreening).where(CandidateScreening.run_id == run.id)
-                    )
-                ).all()
-            )
-        )
+        run, items, sources = await _verified_for_latest_rubric(session, job_id)
         rubric = await session.get(RubricVersion, run.rubric_id) if run else None
         dispositions = await session.execute(
             select(CandidateDisposition.candidate_id, CandidateDisposition.decision).where(
@@ -1117,7 +1449,7 @@ async def shortlist(
             )
         )
         decisions = {candidate_id: decision for candidate_id, decision in dispositions}
-    ranked = _ranked(items, max(1, min(limit, 100)), run=run, rubric=rubric)
+    ranked = _ranked(items, max(1, min(limit, 100)), run=run, rubric=rubric, source_runs=sources)
     return [
         ShortlistCandidate(**item.model_dump(), decision=decisions.get(item.candidate_id))
         for item in ranked
@@ -1144,28 +1476,9 @@ async def shortlisted_comparison(
         )
         if not shortlisted_ids:
             return []
-        run = await session.scalar(
-            select(ScreeningRun)
-            .where(
-                ScreeningRun.job_id == job_id, ScreeningRun.status == ScreeningRunStatus.COMPLETED
-            )
-            .order_by(ScreeningRun.created_at.desc(), ScreeningRun.id.desc())
-            .limit(1)
-        )
-        if run is None:
-            return []
-        rubric = await session.get(RubricVersion, run.rubric_id)
-        items = list(
-            (
-                await session.scalars(
-                    select(CandidateScreening).where(
-                        CandidateScreening.run_id == run.id,
-                        CandidateScreening.candidate_id.in_(shortlisted_ids),
-                    )
-                )
-            ).all()
-        )
-    return _ranked(items, max(1, min(limit, 100)), run=run, rubric=rubric)
+        run, items, sources = await _verified_for_latest_rubric(session, job_id, shortlisted_ids)
+        rubric = await session.get(RubricVersion, run.rubric_id) if run else None
+    return _ranked(items, max(1, min(limit, 100)), run=run, rubric=rubric, source_runs=sources)
 
 
 @router.post("/jobs/{job_id}/auto-shortlist", response_model=AutoShortlistResponse)
@@ -1178,17 +1491,8 @@ async def auto_shortlist(
     if not payload.is_valid_percentage:
         raise HTTPException(status_code=422, detail="Percentage must be between 1 and 100")
     async with request.app.state.session_factory() as session:
-        items = list(
-            (
-                await session.scalars(
-                    select(CandidateScreening)
-                    .join(ScreeningRun, CandidateScreening.run_id == ScreeningRun.id)
-                    .where(ScreeningRun.job_id == job_id)
-                    .order_by(ScreeningRun.created_at.desc(), ScreeningRun.id.desc())
-                )
-            ).all()
-        )
-        ranked = rank_screenings(_latest_scored(items))
+        _, items, _ = await _verified_for_latest_rubric(session, job_id)
+        ranked = rank_screenings(items)
         if not ranked:
             raise HTTPException(status_code=409, detail="No scored candidates are available")
         requested = (
@@ -1264,11 +1568,9 @@ async def set_disposition(
             )
             session.add(record)
         else:
-            record.decision, record.note, record.decided_by = (
-                payload.decision,
-                payload.note,
-                user.id,
-            )
+            record.decision, record.decided_by = payload.decision, user.id
+            if "note" in payload.model_fields_set:
+                record.note = payload.note
         await session.commit()
         return {"decision": record.decision.value, "note": record.note}
 

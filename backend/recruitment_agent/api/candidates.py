@@ -1,13 +1,21 @@
+import asyncio
+import logging
 import re
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from recruitment_agent.api.screening import _screening_crew
+from recruitment_agent.api.screening import (
+    _blind_chunks,
+    _matching_terms,
+    _retrieval_service,
+    _screening_crew,
+)
 from recruitment_agent.auth import CurrentUser, require_roles
+from recruitment_agent.ingestion.portfolio import portfolio_links
 from recruitment_agent.models import (
     Candidate,
     CandidateScreening,
@@ -18,7 +26,9 @@ from recruitment_agent.models import (
     UploadBatch,
     UserRole,
 )
+from recruitment_agent.rag.types import EvidenceChunk
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/candidates", tags=["candidates"])
 recruiter = require_roles(UserRole.RECRUITER, UserRole.ADMIN)
 
@@ -54,6 +64,7 @@ class CandidateDetail(CandidateResponse):
     resume_summary: str | None = None
     resume_skills: str | None = None
     resume_experience: list[str] = Field(default_factory=list)
+    portfolio_links: list[str] = Field(default_factory=list)
     skill_gaps: list[str] = Field(default_factory=list)
     has_screening: bool = False
     similar_roles: list[SimilarRole] = Field(default_factory=list)
@@ -110,6 +121,7 @@ def candidate_response(
 async def list_candidates(
     request: Request,
     job_id: uuid.UUID | None = None,
+    document_id: uuid.UUID | None = None,
     _: CurrentUser = Depends(recruiter),
 ) -> list[CandidateResponse]:
     statement = (
@@ -120,11 +132,90 @@ async def list_candidates(
     )
     if job_id is not None:
         statement = statement.where(UploadBatch.job_id == job_id)
+    if document_id is not None:
+        statement = statement.where(ResumeDocument.id == document_id)
     async with request.app.state.session_factory() as session:
         rows = (await session.execute(statement)).all()
         return [
             candidate_response(candidate, document, batch) for candidate, document, batch in rows
         ]
+
+
+class EvidenceSearchHit(BaseModel):
+    candidate_id: uuid.UUID
+    page_number: int | None
+    quote: str
+
+
+class EvidenceSearchResponse(BaseModel):
+    mode: Literal["vector_reranked", "keyword"]
+    hits: list[EvidenceSearchHit]
+
+
+@router.get("/evidence-search", response_model=EvidenceSearchResponse)
+async def search_evidence(
+    request: Request,
+    q: Annotated[str, Query(min_length=2, max_length=240)],
+    job_id: uuid.UUID | None = None,
+    _: CurrentUser = Depends(recruiter),
+) -> EvidenceSearchResponse:
+    query = q.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="Enter a resume search query")
+    statement = (
+        select(Candidate, ResumeDocument)
+        .join(ResumeDocument, Candidate.document_id == ResumeDocument.id)
+        .join(UploadBatch, ResumeDocument.batch_id == UploadBatch.id)
+    )
+    if job_id is not None:
+        statement = statement.where(UploadBatch.job_id == job_id)
+    async with request.app.state.session_factory() as session:
+        rows = (await session.execute(statement)).all()
+        chunks = [
+            chunk for candidate, document in rows for chunk in _blind_chunks(candidate, document)
+        ]
+    if not chunks:
+        return EvidenceSearchResponse(mode="keyword", hits=[])
+
+    def render(chunk: EvidenceChunk) -> EvidenceSearchHit:
+        return EvidenceSearchHit(
+            candidate_id=chunk.candidate_id, page_number=chunk.page_number, quote=chunk.text[:500]
+        )
+
+    if request.app.state.settings.enable_semantic_pool_search:
+        try:
+            service = await asyncio.to_thread(_retrieval_service, request.app)
+            await asyncio.to_thread(service.index, chunks)
+            hits = await asyncio.to_thread(
+                service.search,
+                query,
+                limit=20,
+                candidate_ids=list({str(chunk.candidate_id) for chunk in chunks}),
+            )
+        except Exception:
+            logger.warning("Semantic evidence search unavailable; using keyword search")
+        else:
+            allowed = {chunk.id: chunk for chunk in chunks}
+            seen: set[uuid.UUID] = set()
+            matched: list[EvidenceSearchHit] = []
+            for hit in hits:
+                safe = allowed.get(hit.chunk.id)
+                if safe is not None and safe.candidate_id not in seen:
+                    seen.add(safe.candidate_id)
+                    matched.append(render(safe))
+            return EvidenceSearchResponse(mode="vector_reranked", hits=matched[:10])
+
+    terms = _matching_terms(query)
+    scored = [(len(terms & _matching_terms(chunk.text)), chunk) for chunk in chunks]
+    ranked = sorted(scored, key=lambda pair: (-pair[0], str(pair[1].id)))
+    best: dict[uuid.UUID, EvidenceSearchHit] = {}
+    for matches, chunk in ranked:
+        if not matches:
+            break
+        best.setdefault(chunk.candidate_id, render(chunk))
+        if len(best) == 10:
+            break
+    return EvidenceSearchResponse(mode="keyword", hits=list(best.values()))
 
 
 @router.get("/{candidate_id}", response_model=CandidateDetail)
@@ -236,6 +327,7 @@ async def get_candidate(
             resume_summary=summary,
             resume_skills=skills,
             resume_experience=experience,
+            portfolio_links=portfolio_links(resume),
             skill_gaps=gaps,
             has_screening=latest is not None,
             similar_roles=roles[:3],

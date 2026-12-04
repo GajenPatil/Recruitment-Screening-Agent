@@ -36,6 +36,8 @@ class AnalyticsOverview(BaseModel):
     candidates: int
     candidates_needing_review: int
     completed_screenings: int
+    verified_screenings: int
+    screenings_needing_review: int
     average_score: Decimal | None
     human_decisions: int
     pipeline: list[NamedCount]
@@ -73,17 +75,26 @@ async def overview(
         needs_review = await _count(
             session, Candidate, *candidate_filter, Candidate.requires_human_review.is_(True)
         )
-        completed = await _count(
-            session,
-            CandidateScreening,
-            *screening_filter,
-            CandidateScreening.status.in_(
-                [
-                    CandidateScreeningStatus.COMPLETED,
-                    CandidateScreeningStatus.NEEDS_HUMAN_REVIEW,
-                ]
-            ),
+        result_counts = dict(
+            (
+                await session.execute(
+                    select(CandidateScreening.status, func.count())
+                    .where(
+                        *screening_filter,
+                        CandidateScreening.status.in_(
+                            (
+                                CandidateScreeningStatus.COMPLETED,
+                                CandidateScreeningStatus.NEEDS_HUMAN_REVIEW,
+                            )
+                        ),
+                    )
+                    .group_by(CandidateScreening.status)
+                )
+            ).all()
         )
+        verified = int(result_counts.get(CandidateScreeningStatus.COMPLETED, 0))
+        screening_review = int(result_counts.get(CandidateScreeningStatus.NEEDS_HUMAN_REVIEW, 0))
+        completed = verified + screening_review
         decisions_total = await _count(session, CandidateDisposition, *decision_filter)
         average = await session.scalar(
             select(func.avg(CandidateScreening.total_score)).where(
@@ -125,6 +136,8 @@ async def overview(
             candidates=candidates,
             candidates_needing_review=needs_review,
             completed_screenings=completed,
+            verified_screenings=verified,
+            screenings_needing_review=screening_review,
             average_score=(
                 Decimal(str(average)).quantize(Decimal("0.01")) if average is not None else None
             ),

@@ -35,11 +35,7 @@ function JobDescription({ description }) {
 }
 function RubricEditor({ job, close }) {
     const queryClient = useQueryClient();
-    const [criteria, setCriteria] = useState([
-        { name: 'Required skills', description: 'Required technical capabilities.', weight: 50 },
-        { name: 'Relevant experience', description: 'Depth of demonstrated delivery experience.', weight: 30 },
-        { name: 'Role alignment', description: 'Experience relevant to the role responsibilities.', weight: 20 },
-    ]);
+    const [criteria, setCriteria] = useState(() => [emptyCriterion()]);
     const rubrics = useQuery({
         queryKey: ['rubrics', job.id],
         queryFn: () => api(`/jobs/${job.id}/rubrics`),

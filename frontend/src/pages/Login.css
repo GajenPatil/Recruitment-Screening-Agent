@@ -1,0 +1,193 @@
+.sign-in {
+    --auth-base: var(--entry-bg);
+    --auth-panel: var(--entry-panel);
+    --auth-text: var(--brand-paper);
+    --auth-subtle: var(--entry-subtle);
+    --auth-accent: var(--entry-accent);
+    --auth-rule: #40596b;
+    --color-focus: var(--auth-accent);
+    min-height: 100dvh;
+    display: grid;
+    grid-template-rows: auto 1fr;
+    color-scheme: dark;
+    background: var(--auth-base);
+    color: var(--auth-text);
+}
+
+.sign-in-header { border-bottom: 1px solid var(--entry-rule); }
+.sign-in-header-inner, .sign-in-stage { width: min(100% - 96px, 1200px); margin-inline: auto; }
+.sign-in-header-inner { display: flex; align-items: center; justify-content: space-between; min-height: 76px; gap: 16px; }
+.sign-in .sign-in-brand { padding: 0; font-size: 1.15rem; }
+.sign-in .brand strong { font-weight: 650; }
+.sign-in-home {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    color: var(--auth-subtle);
+    font-size: .875rem;
+    text-decoration: none;
+}
+.sign-in-home:hover { color: var(--auth-text); text-decoration: underline; }
+
+.sign-in-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .9fr);
+    align-self: center;
+    align-items: center;
+    gap: clamp(32px, 6vw, 104px);
+    padding-block: clamp(36px, 7vh, 92px);
+}
+.sign-in-panel {
+    grid-area: 1 / 2;
+    justify-self: end;
+    width: min(100%, 465px);
+    padding: clamp(28px, 4vw, 48px);
+    border-radius: 12px;
+    border: 1px solid var(--auth-rule);
+    background: var(--auth-panel);
+}
+.sign-in h1 {
+    font: 590 clamp(2.25rem, 4.3vw, 3.25rem)/1.05 var(--font-display);
+    letter-spacing: -.038em;
+    text-wrap: pretty;
+}
+.sign-in h1:focus { outline: none; }
+.sign-in-description { margin-top: 10px; color: var(--auth-subtle); }
+.sign-in-form { display: grid; gap: 18px; margin-top: 28px; }
+.sign-in-field { display: grid; gap: 7px; }
+.sign-in-field label { font-size: .9375rem; font-weight: 600; }
+.sign-in-field input {
+    width: 100%;
+    min-width: 0;
+    min-height: 50px;
+    padding: 0 14px;
+    border: 1px solid #678091;
+    border-radius: 6px;
+    background: var(--auth-base);
+    color: var(--auth-text);
+    caret-color: var(--auth-accent);
+    font-size: 1rem;
+}
+.sign-in-field input:is(:hover, :focus) { border-color: var(--auth-accent); }
+.sign-in-field input:focus-visible { outline: 2px solid var(--auth-accent); outline-offset: 2px; }
+.sign-in-field small { color: var(--auth-subtle); font-size: .8125rem; }
+.sign-in-password { position: relative; }
+.sign-in-password input { padding-inline-end: 56px; }
+.sign-in-reveal {
+    position: absolute;
+    inset-block: 3px;
+    inset-inline-end: 3px;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    border: 0;
+    border-radius: 4px;
+    color: var(--auth-subtle);
+    background: transparent;
+    cursor: pointer;
+}
+.sign-in-reveal:hover { color: var(--auth-text); background: var(--auth-panel); }
+.sign-in .sign-in-submit {
+    position: relative;
+    justify-content: center;
+    width: 100%;
+    min-height: 50px;
+    margin-top: 4px;
+    padding-inline: 44px;
+    border-color: var(--auth-accent);
+    border-radius: 6px;
+    color: var(--brand-navy);
+    background: var(--auth-accent);
+    font-weight: 650;
+}
+.sign-in .sign-in-submit:hover:not(:disabled) { background: #c0e7dc; }
+.sign-in-submit svg { position: absolute; inset-inline-end: 16px; }
+.sign-in .sign-in-error { margin: 0; color: #ffd3cc; background: #3b2d35; border-color: #b57775; }
+.sign-in-switch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+    margin-top: 20px;
+    padding-top: 6px;
+    border-top: 1px solid var(--auth-rule);
+    color: var(--auth-subtle);
+    font-size: .875rem;
+}
+.sign-in-switch button {
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--auth-accent);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    cursor: pointer;
+}
+.sign-in-switch button:hover:not(:disabled) { text-decoration-thickness: 2px; }
+.sign-in-switch button:disabled { cursor: default; opacity: .65; }
+
+.sign-in-editorial { grid-area: 1 / 1; }
+.sign-in-editorial img { width: min(100%, 470px); }
+.sign-in-editorial h2 {
+    margin-bottom: 12px;
+    max-width: 22ch;
+    font-size: clamp(1.6rem, 3vw, 2.35rem);
+    font-weight: 590;
+    text-wrap: balance;
+}
+
+@media (max-width: 800px) {
+    .sign-in-header-inner, .sign-in-stage { width: min(100% - 40px, 465px); }
+    .sign-in-header-inner { min-height: 62px; }
+    .sign-in-stage { grid-template-columns: minmax(0, 1fr); }
+    .sign-in-panel { grid-area: auto; justify-self: center; padding: clamp(20px, 6vw, 32px); }
+    .sign-in-editorial { display: none; }
+}
+@media (max-width: 800px) and (max-height: 650px) {
+    .sign-in-stage { padding-block: 22px; }
+    .sign-in-form { margin-top: 20px; gap: 14px; }
+}
+
+@media (max-width: 360px) {
+    .sign-in-header-inner, .sign-in-stage { width: calc(100% - 28px); }
+    .sign-in-panel { padding-inline: 14px; }
+}
+
+/* Only the left side of the hero changes when a form opens. */
+.sign-in.sign-in-embedded {
+    display: block;
+    min-height: 0;
+    min-width: 0;
+    background: transparent;
+}
+.sign-in-embedded .sign-in-panel {
+    position: relative;
+    width: min(100%, 450px); margin-inline-end: auto; justify-self: start;
+    padding: 40px clamp(18px, 3vw, 36px) 22px;
+}
+.sign-in-embedded .sign-in-panel h1 { font-size: clamp(2rem, 3.8vw, 2.75rem); }
+.sign-in-embedded-close {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--auth-subtle);
+    cursor: pointer;
+}
+.sign-in-embedded-close:hover { background: var(--auth-base); color: var(--auth-text); }
+@media (prefers-reduced-motion: no-preference) {
+    .sign-in-embedded .sign-in-panel { animation: auth-slide-right 620ms cubic-bezier(.36, 0, .25, 1) both; }
+    @keyframes auth-slide-right {
+        from { opacity: .72; transform: translateX(-44px); }
+        to { opacity: 1; transform: translateX(0); }
+    }
+}

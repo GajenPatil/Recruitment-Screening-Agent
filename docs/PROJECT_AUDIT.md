@@ -1,7 +1,7 @@
 # Project audit
 
 Audit date: 2026-11-30
-Scope: application source, configuration, tests, Docker definitions, dependencies, AI workflow,
+Scope: application source, configuration, tests, dependencies, AI workflow,
 RAG, authentication, persistence, and recruiter-facing UI. The existing file structure was
 preserved as requested.
 
@@ -14,7 +14,7 @@ validates the result, deterministic code calculates totals, and the recruiter ow
 
 The project already has strong foundations: typed FastAPI boundaries, Pydantic structured outputs,
 SQLAlchemy persistence, prompt-injection detection, blind-mode preprocessing, bounded agent calls,
-Qdrant-compatible RAG, role checks, React route lazy loading, light/dark themes, Docker definitions,
+Qdrant-compatible RAG, role checks, React route lazy loading, light/dark themes,
 and meaningful automated coverage.
 
 It is suitable for demonstration and controlled evaluation. It is not yet ready for an
@@ -127,7 +127,7 @@ recruitment dataset, and live cloud/MCP integrations were not available during t
 2. Implement cookie-based refresh rotation, revocation, CSRF protection, and shared rate limiting.
 3. Add tenant/resource ownership checks and comprehensive mutation audit events.
 4. Persist execution telemetry and establish privacy-aware retention.
-5. Run provider, Qdrant, MCP, OCR, and Docker smoke tests in the deployment environment.
+5. Run provider, Qdrant, MCP, and OCR smoke tests in the deployment environment.
 6. Run dependency vulnerability scans in CI with registry access.
 7. Create and execute the labeled AI/RAG evaluation suite.
 

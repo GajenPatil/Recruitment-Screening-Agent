@@ -1,17 +1,16 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, ChevronRight, Plus } from 'lucide-react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ArrowRight, ChevronRight, ListChecks, Plus, Upload, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { Badge, Card, EmptyState } from '../components/ui';
+import { Badge, Card } from '../components/ui';
 import { api } from '../lib/api';
 
-const stageRoutes = {
-    Documents: '/uploads',
-    Candidates: '/candidates',
-    Scored: '/screening',
-    Shortlisted: '/shortlist',
-};
+const stages = [
+    { key: 'Documents', label: 'Resume uploads', description: 'Add PDFs and Word files', route: '/uploads' },
+    { key: 'Candidates', label: 'Candidate profiles', description: 'Review the details extracted from resumes', route: '/candidates' },
+    { key: 'Scored', label: 'Screening results', description: 'Inspect scores and supporting evidence', route: '/screening' },
+    { key: 'Shortlisted', label: 'Shortlisted candidates', description: 'Review the candidates you selected', route: '/shortlist' },
+];
 
 export default function Dashboard() {
     const [jobId, setJobId] = useState('');
@@ -21,109 +20,128 @@ export default function Dashboard() {
         queryKey: jobId ? ['analytics', jobId] : ['analytics'],
         queryFn: () => api(`/analytics/overview${filter}`),
     });
-    const candidates = useQuery({ queryKey: ['candidates', jobId], queryFn: () => api(`/candidates${filter}`) });
+    const candidates = useQuery({
+        queryKey: ['candidates', jobId],
+        queryFn: () => api(`/candidates${filter}`),
+    });
     const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api('/jobs') });
     const jobNames = new Map((jobs.data ?? []).map(job => [job.id, job.title]));
-    const data = analytics.data;
-
+    const counts = new Map((analytics.data?.pipeline ?? []).map(stage => [stage.name, stage.value]));
+    const maxCount = Math.max(0, ...stages.map(({ key }) => counts.get(key) ?? 0));
     const visibleCandidates = (candidates.data ?? []).filter(candidate => !reviewOnly || candidate.requires_human_review);
-    const metrics = data ? [
-        ['Open roles', data.jobs, `${data.documents} source documents`, '/jobs'],
-        ['Screened', data.completed_screenings, `${data.candidates} processed candidates`, '/screening'],
-        ['Needs review', data.candidates_needing_review, 'Candidate review flags', '/candidates?review=1'],
-        ['Average score', data.average_score ?? '—', `${data.human_decisions} recruiter decisions`, '/analytics'],
-    ] : [];
+    const hasJobs = Boolean(jobs.data?.length);
 
     return (
         <div className="overview">
-            <header className="page-head dashboard-head">
+            <header className="page-head">
                 <div>
-                    <h1>Recruitment overview</h1>
-                    <p>Track screening progress and find candidates who need review.</p>
+                    <h1>Hiring overview</h1>
+                    <p>{jobs.isSuccess && !hasJobs
+                        ? 'Create a job to define your rubric and start screening resumes.'
+                        : 'Track resumes, screening results, and shortlist decisions.'}</p>
                 </div>
-                <Link className="button" to="/jobs"><Plus size={16} aria-hidden="true"/>Manage jobs</Link>
+                {jobs.isSuccess && (
+                    <Link className="button" to={hasJobs ? '/uploads' : '/jobs'}>
+                        {hasJobs ? <Upload size={17} aria-hidden="true"/> : <Plus size={17} aria-hidden="true"/>}
+                        {hasJobs ? 'Upload resumes' : 'Create a job'}
+                    </Link>
+                )}
             </header>
-            <Card className="dashboard-filters">
-                <label>Hiring role
+
+            {(hasJobs || jobs.isError) && <div className="dashboard-filters">
+                {hasJobs && <label><span>Hiring role</span>
                     <select value={jobId} onChange={event => setJobId(event.target.value)}>
                         <option value="">All jobs</option>
                         {jobs.data?.map(job => <option value={job.id} key={job.id}>{job.title}</option>)}
                     </select>
-                </label>
-                <label className="dashboard-review-filter">
-                    <input type="checkbox" checked={reviewOnly} onChange={event => setReviewOnly(event.target.checked)}/>
-                    Show only flagged candidates in the recent list
-                </label>
-            </Card>
-            {analytics.isLoading ? <div className="loading" role="status">Loading overview…</div>
-                : !data || analytics.isError ? <EmptyState title="Dashboard unavailable" detail="Check the API connection and your session."/>
-                : <>
+                </label>}
+                {jobs.isError && <button type="button" className="text-button" onClick={() => jobs.refetch()}>
+                    Retry loading jobs
+                </button>}
+            </div>}
 
-            <section className="metrics" aria-label="Recruitment metrics">
-                {metrics.map(([label, value, detail, route]) => (
-                    <Link className="card overview-metric" key={label} to={route}>
-                        <span>{label}</span>
-                        <ArrowUpRight size={16} aria-hidden="true"/>
-                        <strong>{value}</strong>
-                        <small>{detail}</small>
-                    </Link>
-                ))}
-            </section>
-
-            <div className="grid-two overview-panels">
-                <Card className="pipeline-card">
+            <div className="overview-panels">
+                <Card className="workflow-panel">
                     <div className="section-title">
-                        <div><h2>Candidate pipeline</h2><p>Open a stage to continue your work.</p></div>
-                        <Link to="/analytics">Analytics <ChevronRight size={15} aria-hidden="true"/></Link>
+                        <div><ListChecks size={18} aria-hidden="true"/><h2>Candidate pipeline</h2></div>
                     </div>
-                    <div className="chart">
-                        <ResponsiveContainer>
-                            <BarChart data={data.pipeline} barCategoryGap="32%">
-                                <CartesianGrid strokeDasharray="2 4" vertical={false}/>
-                                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12 }} tickMargin={8}/>
-                                <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fontSize: 12 }} width={32}/>
-                                <Tooltip contentStyle={{ background: 'var(--surface)', color: 'var(--ink)', borderColor: 'var(--border)' }}
-                                    itemStyle={{ color: 'var(--ink)' }} cursor={{ fill: 'var(--surface-2)' }}/>
-                                <Bar dataKey="value" name="Count" fill="var(--color-cool)" maxBarSize={60} radius={[4, 4, 0, 0]} isAnimationActive={false}/>
-                            </BarChart>
-                        </ResponsiveContainer>
-                    </div>
-                    <nav className="overview-stages" aria-label="Pipeline stages">
-                        {data.pipeline.map(stage => (
-                            <Link key={stage.name} to={stageRoutes[stage.name] ?? '/analytics'}>
-                                <span>{stage.name}</span><strong>{stage.value}</strong><ChevronRight size={14} aria-hidden="true"/>
-                            </Link>
-                        ))}
-                    </nav>
-                </Card>
-
-                <Card>
-                    <div className="section-title">
-                        <h2>Recent candidates</h2>
-                        <Link to="/candidates">View all <ChevronRight size={15} aria-hidden="true"/></Link>
-                    </div>
-                    {candidates.isLoading ? <p className="loading" role="status">Loading candidates…</p>
-                        : candidates.isError ? <EmptyState title="Could not load candidates" detail="Check your connection and try again."/>
-                        : !visibleCandidates.length ? <EmptyState title={reviewOnly ? 'No flagged candidates' : 'No candidates yet'} detail={reviewOnly ? 'Clear the review filter to see all candidates for this selection.' : 'Process a resume batch to populate this list.'}/>
-                        : <ul className="overview-candidates">
-                            {visibleCandidates.slice(0, 5).map(candidate => (
-                                <li key={candidate.id}>
-                                    <Link to={`/candidates?candidate=${encodeURIComponent(candidate.id)}`}>
-                                        <span>
-                                            <strong>{String(candidate.profile.name ?? 'Unnamed candidate').replaceAll('_', ' ')}</strong>
-                                            <small>{jobNames.get(candidate.job_id) ?? 'Hiring role'}</small>
+                    {analytics.isLoading ? <p className="overview-message" role="status">Loading pipeline.</p>
+                        : analytics.isError ? (
+                            <div className="overview-message">
+                                <p role="alert">Could not load pipeline counts.</p>
+                                <button type="button" className="text-button" onClick={() => analytics.refetch()}>
+                                    Try again
+                                </button>
+                            </div>
+                        ) : null}
+                    {analytics.isSuccess && <p className="pipeline-scale" id="pipeline-chart-scale">
+                        {maxCount > 0 ? `Bar scale: 0 to ${maxCount}` : 'Counts will appear as hiring activity starts.'}
+                    </p>}
+                    <ol className="overview-stages pipeline-chart" aria-label="Pipeline stage counts"
+                        aria-describedby={analytics.isSuccess ? 'pipeline-chart-scale' : undefined}>
+                        {stages.map(({ key, label, description, route }) => {
+                            const count = counts.get(key);
+                            const width = maxCount > 0 && count !== undefined ? (count / maxCount) * 100 : 0;
+                            return (
+                                <li key={key}>
+                                    <Link to={route}>
+                                        <span className="overview-stage-copy">
+                                            <b>{label}</b><small>{description}</small>
+                                            {analytics.isSuccess && <span className="pipeline-bar-track" aria-hidden="true">
+                                                <span className="pipeline-bar" style={{ width: `${width}%` }}/>
+                                            </span>}
                                         </span>
-                                        <Badge tone={candidate.requires_human_review ? 'warn' : 'neutral'}>
-                                            {candidate.requires_human_review ? 'Needs review' : candidate.document_status.replaceAll('_', ' ')}
-                                        </Badge>
-                                        <ChevronRight size={15} aria-hidden="true"/>
+                                        <strong aria-label={count === undefined ? 'Count unavailable' : `Count: ${count}`}>{count ?? '–'}</strong>
+                                        <ChevronRight size={16} aria-hidden="true"/>
                                     </Link>
                                 </li>
-                            ))}
-                        </ul>}
+                            );
+                        })}
+                    </ol>
+                </Card>
+
+                <Card className="workbench-recent">
+                    <div className="section-title">
+                        <div><Users size={18} aria-hidden="true"/><h2>Recent candidates</h2></div>
+                        <Link to="/candidates">View all <ArrowRight size={15} aria-hidden="true"/></Link>
+                    </div>
+                    {candidates.data?.length > 0 && <label className="dashboard-review-filter">
+                        <input type="checkbox" checked={reviewOnly} onChange={event => setReviewOnly(event.target.checked)}/>
+                        Needs review only
+                    </label>}
+                    {candidates.isLoading ? <p className="overview-message" role="status">Loading candidates.</p>
+                        : candidates.isError ? (
+                            <div className="overview-message">
+                                <p role="alert">Could not load candidates.</p>
+                                <button type="button" className="text-button" onClick={() => candidates.refetch()}>
+                                    Try again
+                                </button>
+                            </div>
+                        ) : !visibleCandidates.length ? (
+                            <div className="overview-message workbench-empty">
+                                <h3>{reviewOnly && candidates.data?.length ? 'No candidates need review' : 'No candidates yet'}</h3>
+                                <p>{reviewOnly && candidates.data?.length ? 'Clear the filter to see all recent candidates.'
+                                    : hasJobs ? 'Upload and process resumes to see candidates here.' : 'Create a job to start collecting resumes.'}</p>
+                            </div>
+                        ) : (
+                            <ul className="overview-candidates">
+                                {visibleCandidates.slice(0, 5).map(candidate => (
+                                    <li key={candidate.id}>
+                                        <Link to={`/candidates?candidate=${encodeURIComponent(candidate.id)}`}>
+                                            <span>
+                                                <span className="workbench-avatar" aria-hidden="true">{String(candidate.profile.name ?? '').replaceAll('_', ' ').trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase() || '?'}</span>
+                                                <strong>{String(candidate.profile.name ?? 'Unnamed candidate').replaceAll('_', ' ')}</strong>
+                                                <small>{jobNames.get(candidate.job_id) ?? 'Hiring role'}</small>
+                                            </span>
+                                            {candidate.requires_human_review && <Badge tone="warn">Needs review</Badge>}
+                                            <ChevronRight size={15} aria-hidden="true"/>
+                                        </Link>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
                 </Card>
             </div>
-            </>}
         </div>
     );
 }
